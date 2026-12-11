@@ -247,6 +247,20 @@ create_test_xiso(
         ptimer_tests/test_zero_divisor_clock.h
 )
 
+# pfifo_test
+create_test_xiso(
+        pfifo_test
+        "NV2A PFIFO test"
+        pfifo_main.cpp
+        test_suite.h
+        pfifo_tests/pfifo_test_common.cpp
+        pfifo_tests/pfifo_test_common.h
+        pfifo_tests/test_pfifo_cache1_depth.cpp
+        pfifo_tests/test_pfifo_cache1_depth.h
+        pfifo_tests/test_pfifo_kick_latency.cpp
+        pfifo_tests/test_pfifo_kick_latency.h
+)
+
 # pfifo_cache1_test
 create_test_xiso(
         pfifo_cache1_test
