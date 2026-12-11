@@ -7,8 +7,8 @@
 //! interrupt handler (which clears DMA_STATE and skips a word) does not run,
 //! kick a short batch that contains one faulty command, and read the pusher
 //! registers once NV_PFIFO_INTR_0 reports DMA_PUSHER pending. Afterwards they
-//! clear DMA_STATE and DMA_SUBROUTINE, set DMA_GET to DMA_PUT, acknowledge the
-//! interrupt and restore NV_PFIFO_INTR_EN_0.
+//! disable DMA_PUSH, set DMA_GET to DMA_PUT, clear DMA_SUBROUTINE and
+//! DMA_STATE, acknowledge the interrupt and restore NV_PFIFO_INTR_EN_0.
 //!
 //! Every error test records DMA_GET (relative to the batch start), DMA_STATE,
 //! DMA_PUSH, DMA_SUBROUTINE, DMA_DCOUNT, the three shadow registers
@@ -16,7 +16,8 @@
 //! DMA_GET still moved some milliseconds after the error.
 //!
 //! Error codes are those of DMA_STATE bits 31:29 as envytools documents them:
-//! 1 CALL_SUBR_ACTIVE, 3 RET_SUBR_INACTIVE, 4 INVALID_CMD, 6 MEM_FAULT.
+//! 1 CALL_SUBR_ACTIVE, 3 RET_SUBR_INACTIVE, 4 INVALID_CMD, 6 MEM_FAULT. The
+//! RETURN and CALL tests only record: RETURN is reported not to work on NV2A.
 
 //! A reserved command word.
 //!
@@ -37,11 +38,13 @@ struct TestPfifoPusherReservedCommand {
 
 //! A RETURN (0x00020000) with no subroutine active.
 //!
+//! This is a measurement: RETURN is reported to misbehave on NV2A hardware,
+//! so the test records what the pusher does (interrupt, DMA_STATE error,
+//! DMA_GET, DMA_SUBROUTINE) without asserting an outcome. envytools documents
+//! error 3 (RET_SUBR_INACTIVE) here.
+//!
 //! Validates that:
-//! 1. The pusher raises the DMA_PUSHER interrupt before reaching DMA_PUT.
-//! 2. DMA_STATE bits 31:29 hold 3 (RET_SUBR_INACTIVE).
-//! 3. DMA_SUBROUTINE stays inactive (bit 0 clear).
-//! 4. DMA_GET stays put while the error is pending.
+//! 1. PFIFO drains normally after the recovery.
 struct TestPfifoPusherReturnWithoutCall {
   static constexpr const char* Name() {
     return "PFIFO Pusher Return Without Call";
@@ -50,19 +53,23 @@ struct TestPfifoPusherReturnWithoutCall {
   static bool Test();
 };
 
-//! A CALL inside a subroutine (nested call).
+//! A CALL while a subroutine is active, as titles use CALL.
 //!
-//! The batch jumps over two subroutines, CALLs the first, which CALLs the
-//! second.
+//! RETURN is reported not to work on NV2A: titles (e.g. Otogi) end a
+//! subroutine with a JUMP back and CALL again with the subroutine flag still
+//! set (see Cxbx-Reloaded e41cb2e69). The batch CALLs a subroutine that jumps
+//! back, then CALLs a second one, which jumps back to a NOP.
+//!
+//! This is a measurement: it records whether the second CALL raises a pusher
+//! error (envytools documents 1, CALL_SUBR_ACTIVE), the DMA_GET it stops at and
+//! DMA_SUBROUTINE (the first or the second call's return offset).
 //!
 //! Validates that:
-//! 1. The pusher raises the DMA_PUSHER interrupt before reaching DMA_PUT.
-//! 2. DMA_STATE bits 31:29 hold 1 (CALL_SUBR_ACTIVE).
-//! 3. DMA_SUBROUTINE still holds the first call's return offset with bit 0
-//!    (active) set.
-//! 4. DMA_GET stays put while the error is pending.
-struct TestPfifoPusherNestedCall {
-  static constexpr const char* Name() { return "PFIFO Pusher Nested Call"; }
+//! 1. PFIFO drains normally after the recovery.
+struct TestPfifoPusherCallWhileActive {
+  static constexpr const char* Name() {
+    return "PFIFO Pusher Call While Active";
+  }
   static constexpr const char* Source() { return __FILE__; }
   static bool Test();
 };

@@ -13,10 +13,7 @@ constexpr uint32_t kRegDmaRsvdShadow = 0x000032A8;
 constexpr uint32_t kRegDmaDataShadow = 0x000032AC;
 
 constexpr uint32_t kIntrDmaPusher = NV_PFIFO_INTR_0_DMA_PUSHER_PENDING;
-constexpr uint32_t kDmaPushSuspended = 0x00001000;
 
-constexpr uint32_t kErrorCallSubrActive = 1;
-constexpr uint32_t kErrorRetSubrInactive = 3;
 constexpr uint32_t kErrorInvalidCmd = 4;
 constexpr uint32_t kErrorMemFault = 6;
 
@@ -122,14 +119,15 @@ bool RunBatch(uint32_t num_words, Build build, Setup setup, Teardown teardown,
     r->moved_after_error = VIDEOREG(NV_PFIFO_CACHE1_DMA_GET) != r->s.dma_get;
   }
 
+  // The pusher is stopped while GET moves off the faulting command, so
+  // clearing DMA_STATE cannot make it fault on that command again.
+  VIDEOREG(NV_PFIFO_CACHE1_DMA_PUSH) = NV_PFIFO_CACHE1_DMA_PUSH_ACCESS_DISABLE;
+  VIDEOREG(NV_PFIFO_CACHE1_DMA_GET) = VIDEOREG(NV_PFIFO_CACHE1_DMA_PUT);
+  VIDEOREG(NV_PFIFO_CACHE1_DMA_SUBROUTINE) = 0;
   VIDEOREG(NV_PFIFO_CACHE1_DMA_STATE) =
       NV_PFIFO_CACHE1_DMA_STATE_METHOD_COUNT_0;
-  VIDEOREG(NV_PFIFO_CACHE1_DMA_SUBROUTINE) = 0;
-  VIDEOREG(NV_PFIFO_CACHE1_DMA_GET) = VIDEOREG(NV_PFIFO_CACHE1_DMA_PUT);
   VIDEOREG(NV_PFIFO_INTR_0) = kIntrDmaPusher;
-  if (VIDEOREG(NV_PFIFO_CACHE1_DMA_PUSH) & kDmaPushSuspended) {
-    VIDEOREG(NV_PFIFO_CACHE1_DMA_PUSH) &= ~kDmaPushSuspended;
-  }
+  VIDEOREG(NV_PFIFO_CACHE1_DMA_PUSH) = NV_PFIFO_CACHE1_DMA_PUSH_ACCESS_ENABLE;
   teardown();
   VIDEOREG(NV_PFIFO_INTR_EN_0) = intr_en;
 
@@ -240,50 +238,50 @@ bool TestPfifoPusherReturnWithoutCall::Test() {
         p[4] = 0;
       },
       &r);
-  bool pass = CheckError("RETURN without CALL", r, kErrorRetSubrInactive);
-  if (r.raised) {
-    if (r.subroutine & NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE_ACTIVE) {
-      TEST_FAIL("DMA_SUBROUTINE %08X became active.", r.subroutine);
-      pass = false;
-    } else {
-      TEST_PASS("DMA_SUBROUTINE %08X stayed inactive.", r.subroutine);
-    }
-  }
-  return CheckRecovered("RETURN without CALL", r) && ok && pass;
+  // Recorded only: RETURN is reported to misbehave on NV2A hardware, so no
+  // outcome is asserted.
+  LogRun("RETURN without CALL", r);
+  TEST_INFO_EX(
+      TestFields("raised", static_cast<uint32_t>(r.raised), "drained",
+                 static_cast<uint32_t>(r.drained), "error_code", ErrorCode(r),
+                 "get_word", GetWord(r), "moved_after_error",
+                 static_cast<uint32_t>(r.moved_after_error)),
+      "RETURN without CALL: raised %d, drained %d, error %u, DMA_GET "
+      "word %u (RETURN at word 2).",
+      r.raised, r.drained, ErrorCode(r), GetWord(r));
+  return CheckRecovered("RETURN without CALL", r) && ok;
 }
 
-bool TestPfifoPusherNestedCall::Test() {
-  // [0] jump over the subroutines; [1] sub1: CALL sub2, RETURN;
-  // [3] sub2: RETURN; [4] CALL sub1; [5] NOP.
+bool TestPfifoPusherCallWhileActive::Test() {
+  // [0] JUMP over the subroutines; [1] sub1: OLD_JUMP back to [5];
+  // [2] sub2: OLD_JUMP back to [6]; [4] CALL sub1; [5] CALL sub2 (the
+  // subroutine flag still set); [6] NOP.
   PusherRun r;
   const bool ok = RunBatch(
-      7,
+      8,
       [](uint32_t* p, uint32_t base) {
         p[0] = Jump(base + 4 * 4);
-        p[1] = Call(base + 3 * 4);
-        p[2] = kCmdReturn;
-        p[3] = kCmdReturn;
+        p[1] = OldJump(base + 5 * 4);
+        p[2] = OldJump(base + 6 * 4);
+        p[3] = 0;
         p[4] = Call(base + 1 * 4);
-        p[5] = NonIncrementingHeader(NV097_NO_OPERATION, 1);
-        p[6] = 0;
+        p[5] = Call(base + 2 * 4);
+        p[6] = NonIncrementingHeader(NV097_NO_OPERATION, 1);
+        p[7] = 0;
       },
       &r);
-  bool pass = CheckError("nested CALL", r, kErrorCallSubrActive);
-  if (r.raised) {
-    const uint32_t expected =
-        (r.base + 5 * 4) | NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE_ACTIVE;
-    if (r.subroutine == expected) {
-      TEST_PASS("DMA_SUBROUTINE %08X holds the first call's return.",
-                r.subroutine);
-    } else {
-      TEST_FAIL_EX(TestFields("expected", Hex32(expected), "actual",
-                              Hex32(r.subroutine)),
-                   "DMA_SUBROUTINE %08X, expected %08X.", r.subroutine,
-                   expected);
-      pass = false;
-    }
-  }
-  return CheckRecovered("nested CALL", r) && ok && pass;
+  LogRun("CALL while active", r);
+  TEST_INFO_EX(
+      TestFields("raised", static_cast<uint32_t>(r.raised), "drained",
+                 static_cast<uint32_t>(r.drained), "error_code", ErrorCode(r),
+                 "get_word", GetWord(r), "subroutine", Hex32(r.subroutine),
+                 "first_return", Hex32(r.base + 5 * 4), "second_return",
+                 Hex32(r.base + 6 * 4)),
+      "CALL while active: raised %d, drained %d, error %u, DMA_GET word %u, "
+      "DMA_SUBROUTINE %08X (returns: first %08X, second %08X).",
+      r.raised, r.drained, ErrorCode(r), GetWord(r), r.subroutine,
+      r.base + 5 * 4, r.base + 6 * 4);
+  return CheckRecovered("CALL while active", r) && ok;
 }
 
 bool TestPfifoPusherDmaLimit::Test() {

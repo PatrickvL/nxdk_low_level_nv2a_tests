@@ -21,7 +21,7 @@ static constexpr TestCase kTests[] = {
     TestCase::From<TestPfifoCache1StatusFlags>(),
     TestCase::From<TestPfifoPusherReservedCommand>(),
     TestCase::From<TestPfifoPusherReturnWithoutCall>(),
-    TestCase::From<TestPfifoPusherNestedCall>(),
+    TestCase::From<TestPfifoPusherCallWhileActive>(),
     TestCase::From<TestPfifoPusherShadowRegisters>(),
     // Last: an emulator that does not let the guest clear a DMA fault keeps
     // PFIFO wedged afterwards.
