@@ -28,3 +28,23 @@ When contributing to or modifying this codebase, the following practices are **m
 ## 5. nxdk `libm` / `<cmath>` Limitations
 - nxdk's `libm` is very minimal and many `<cmath>` functions (e.g. `std::exp2`, `std::log2`, `std::pow`) assert/hang at runtime rather than being implemented.
 - Do not compute floating-point reference values at runtime using `<cmath>`; precompute exact IEEE-754 bit patterns offline and store them in `constexpr` tables instead.
+
+## 6. Running Tests on a Target (`utils/run_on_xbox.py`)
+- `utils/run_on_xbox.py <target>` syncs a built test XBE (`<build>/src/xbe/<target>_xiso`) to an XBDM target with the
+  [`xbdm`](https://github.com/abaire/xbdm_gdb_bridge) binary, runs it, watches its DbgPrint output and fetches the
+  suite's JSON log into `results/run_on_xbox/`. Run `utils/run_on_xbox.py --help` for options and exit codes.
+- **xemu**: an xemu instance with XBDM forwarded is at `localhost:1731` (`--xbox localhost:1731`). Use it freely to
+  try out changes.
+- **Hardware**: the default target is `$XBDM_XBOX_ADDRESS`, which may be a real Xbox. Do not run anything on it
+  (including `reboot`) without asking first; the user may have a long run in progress. `xbdm <address> -- help` is
+  local and always safe.
+- **Traps**: pbkit reports PGRAPH traps (e.g. a format exception) only on screen; the console sits on the error screen
+  with XBDM still alive and DbgPrint output stops. The script treats `--idle-timeout` seconds of silence (default 20)
+  as a trap: it saves a screenshot of the error screen, warm reboots, fetches the partial log and names the test that
+  has no result. Do not wait much longer than that by hand: a trapped NV2A can escalate into a full console freeze,
+  after which XBDM is gone and the console must be power cycled (exit code 4). Raise `--idle-timeout` only for suites
+  with long tests that log nothing.
+- Over XBDM, E: is `Partition1\DEVKIT`, while the XBE mounts the partition root, so the XBE's
+  `e:\devkit\nxdk_low_level_nv2a_tests\x_log.json` is `e:\nxdk_low_level_nv2a_tests\x_log.json` to `xbdm`.
+- `c:\test_suite_config.ini` on the target can override `log_path` and `shutdown`; the script honors the former and
+  refuses to run if `shutdown` is enabled (the console would power off).
