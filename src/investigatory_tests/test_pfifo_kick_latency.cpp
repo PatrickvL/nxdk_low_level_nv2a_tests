@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-#include "pfifo_test_common.h"
+#include "pfifo_tests/pfifo_test_common.h"
 #include "pushbuffer.h"
 #include "test_log.h"
 
@@ -34,7 +34,6 @@ bool MeasureOnce(uint32_t batch_words, Sample* out) {
   pb_end(p);
   uint64_t now = t0;
   bool moved = false;
-  bool fetched = false;
   while (now - t0 < kTimeoutTicks) {
     const uint32_t get = VIDEOREG(NV_PFIFO_CACHE1_DMA_GET);
     now = ReadTsc();
@@ -42,17 +41,38 @@ bool MeasureOnce(uint32_t batch_words, Sample* out) {
       moved = true;
       out->first_get = static_cast<uint32_t>(now - t0);
     }
-    if (!fetched && get == end_put) {
-      fetched = true;
+    if (get == end_put) {
       out->fetched = static_cast<uint32_t>(now - t0);
+      break;
     }
-    if (fetched && (VIDEOREG(NV_PFIFO_CACHE1_STATUS) &
-                    NV_PFIFO_CACHE1_STATUS_LOW_MARK_EMPTY)) {
-      out->empty = static_cast<uint32_t>(ReadTsc() - t0);
+  }
+  // Only CACHE1_STATUS is polled from here so each poll is one MMIO read.
+  while (now - t0 < kTimeoutTicks) {
+    const uint32_t status = VIDEOREG(NV_PFIFO_CACHE1_STATUS);
+    now = ReadTsc();
+    if (status & NV_PFIFO_CACHE1_STATUS_LOW_MARK_EMPTY) {
+      out->empty = static_cast<uint32_t>(now - t0);
       return true;
     }
   }
   return false;
+}
+
+//! Returns the median TSC ticks taken by one CACHE1_STATUS read, which bounds
+//! the resolution of the samples.
+uint32_t MeasureMmioReadTicks() {
+  constexpr uint32_t kReads = 64;
+  constexpr uint32_t kTrials = 9;
+  uint32_t ticks[kTrials];
+  for (uint32_t trial = 0; trial < kTrials; ++trial) {
+    const uint64_t start = ReadTsc();
+    for (uint32_t i = 0; i < kReads; ++i) {
+      (void)VIDEOREG(NV_PFIFO_CACHE1_STATUS);
+    }
+    ticks[trial] = static_cast<uint32_t>((ReadTsc() - start) / kReads);
+  }
+  std::sort(ticks, ticks + kTrials);
+  return ticks[kTrials / 2];
 }
 
 struct Stats {
@@ -69,7 +89,10 @@ Stats Summarize(uint32_t* values, uint32_t count) {
 }  // namespace
 
 bool TestPfifoKickLatency::Test() {
-  bool pass = true;
+  const uint32_t mmio_read_ticks = MeasureMmioReadTicks();
+  TEST_INFO_EX(TestFields("mmio_read_ticks", mmio_read_ticks),
+               "One PFIFO register read takes %u TSC ticks.", mmio_read_ticks);
+
   for (uint32_t batch_words : kBatchSizes) {
     if (!PreparePfifoIdle()) {
       TEST_FAIL("PFIFO did not drain before batch size %u.", batch_words);
@@ -86,10 +109,10 @@ bool TestPfifoKickLatency::Test() {
     }
 
     if (completed < kRepeats) {
+      // PFIFO is stuck, so Pushbuffer::Flush() would wait forever.
       TEST_FAIL("Batch of %u words not consumed (repeat %u).", batch_words,
                 completed);
-      pass = false;
-      continue;
+      return false;
     }
 
     uint32_t first_get[kRepeats];
@@ -115,5 +138,5 @@ bool TestPfifoKickLatency::Test() {
         batch_words, g.median, f.median, e.median);
   }
   PBKitPlusPlus::Pushbuffer::Flush();
-  return pass;
+  return true;
 }

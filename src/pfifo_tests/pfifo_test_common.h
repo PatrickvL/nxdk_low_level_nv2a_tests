@@ -29,13 +29,23 @@ struct PfifoState {
 
 PfifoState ReadPfifoState();
 
+//! Entries queued in CACHE1, from its PUT and GET pointers. Both are 8-bit
+//! entry indices in bits 9:2 (NV_PFIFO_CACHE1_PUT_ADDRESS), so the count is
+//! their difference modulo 256.
+static inline uint32_t Cache1Entries(uint32_t put, uint32_t get) {
+  return (((put & NV_PFIFO_CACHE1_PUT_ADDRESS) -
+           (get & NV_PFIFO_CACHE1_GET_ADDRESS)) >>
+          2) &
+         0xFF;
+}
+
 //! Physical offset of a pushbuffer pointer, as DMA_PUT and DMA_GET hold it.
 static inline uint32_t PushbufferOffset(const uint32_t* p) {
   return reinterpret_cast<uint32_t>(p) & 0x03FFFFFF;
 }
 
-//! Waits until the pusher has fetched everything (DMA_GET == DMA_PUT) and
-//! CACHE1 is empty. Returns false after timeout_ms.
+//! Waits until the pusher has fetched everything (DMA_GET == DMA_PUT) and is
+//! idle, and CACHE1 is empty. Returns false after timeout_ms.
 bool WaitForPfifoDrained(DWORD timeout_ms);
 
 //! Submits WAIT_FOR_IDLE, waits for PFIFO to drain and resets the pushbuffer

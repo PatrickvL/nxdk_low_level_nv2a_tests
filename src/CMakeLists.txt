@@ -257,8 +257,20 @@ create_test_xiso(
         pfifo_tests/pfifo_test_common.h
         pfifo_tests/test_pfifo_cache1_depth.cpp
         pfifo_tests/test_pfifo_cache1_depth.h
-        pfifo_tests/test_pfifo_kick_latency.cpp
-        pfifo_tests/test_pfifo_kick_latency.h
+        pfifo_tests/test_pfifo_cache1_status_flags.cpp
+        pfifo_tests/test_pfifo_cache1_status_flags.h
+)
+
+# pfifo_kick_latency_test
+create_test_xiso(
+        pfifo_kick_latency_test
+        "NV2A PFIFO kick latency test"
+        investigatory_tests/pfifo_kick_latency_main.cpp
+        investigatory_tests/test_pfifo_kick_latency.cpp
+        investigatory_tests/test_pfifo_kick_latency.h
+        pfifo_tests/pfifo_test_common.cpp
+        pfifo_tests/pfifo_test_common.h
+        test_suite.h
 )
 
 # pfifo_cache1_test

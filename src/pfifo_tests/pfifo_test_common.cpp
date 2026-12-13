@@ -21,7 +21,9 @@ bool WaitForPfifoDrained(DWORD timeout_ms) {
     if (VIDEOREG(NV_PFIFO_CACHE1_DMA_GET) ==
             VIDEOREG(NV_PFIFO_CACHE1_DMA_PUT) &&
         (VIDEOREG(NV_PFIFO_CACHE1_STATUS) &
-         NV_PFIFO_CACHE1_STATUS_LOW_MARK_EMPTY)) {
+         NV_PFIFO_CACHE1_STATUS_LOW_MARK_EMPTY) &&
+        !(VIDEOREG(NV_PFIFO_CACHE1_DMA_PUSH) &
+          NV_PFIFO_CACHE1_DMA_PUSH_STATE_BUSY)) {
       return true;
     }
   }
