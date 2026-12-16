@@ -16,8 +16,8 @@
 //! DMA_GET still moved some milliseconds after the error.
 //!
 //! Error codes are those of DMA_STATE bits 31:29 as envytools documents them:
-//! 1 CALL_SUBR_ACTIVE, 3 RET_SUBR_INACTIVE, 4 INVALID_CMD, 6 MEM_FAULT. The
-//! RETURN and CALL tests only record: RETURN is reported not to work on NV2A.
+//! 4 INVALID_CMD, 6 MEM_FAULT. The RETURN and CALL measurements are in
+//! investigatory_tests/test_pfifo_pusher_subroutines.h.
 
 //! A reserved command word.
 //!
@@ -31,44 +31,6 @@
 struct TestPfifoPusherReservedCommand {
   static constexpr const char* Name() {
     return "PFIFO Pusher Reserved Command";
-  }
-  static constexpr const char* Source() { return __FILE__; }
-  static bool Test();
-};
-
-//! A RETURN (0x00020000) with no subroutine active.
-//!
-//! This is a measurement: RETURN is reported to misbehave on NV2A hardware,
-//! so the test records what the pusher does (interrupt, DMA_STATE error,
-//! DMA_GET, DMA_SUBROUTINE) without asserting an outcome. envytools documents
-//! error 3 (RET_SUBR_INACTIVE) here.
-//!
-//! Validates that:
-//! 1. PFIFO drains normally after the recovery.
-struct TestPfifoPusherReturnWithoutCall {
-  static constexpr const char* Name() {
-    return "PFIFO Pusher Return Without Call";
-  }
-  static constexpr const char* Source() { return __FILE__; }
-  static bool Test();
-};
-
-//! A CALL while a subroutine is active, as titles use CALL.
-//!
-//! RETURN is reported not to work on NV2A: titles (e.g. Otogi) end a
-//! subroutine with a JUMP back and CALL again with the subroutine flag still
-//! set (see Cxbx-Reloaded e41cb2e69). The batch CALLs a subroutine that jumps
-//! back, then CALLs a second one, which jumps back to a NOP.
-//!
-//! This is a measurement: it records whether the second CALL raises a pusher
-//! error (envytools documents 1, CALL_SUBR_ACTIVE), the DMA_GET it stops at and
-//! DMA_SUBROUTINE (the first or the second call's return offset).
-//!
-//! Validates that:
-//! 1. PFIFO drains normally after the recovery.
-struct TestPfifoPusherCallWhileActive {
-  static constexpr const char* Name() {
-    return "PFIFO Pusher Call While Active";
   }
   static constexpr const char* Source() { return __FILE__; }
   static bool Test();
@@ -105,9 +67,8 @@ struct TestPfifoPusherDmaLimit {
 //! (new JUMP form, then the old 0x20000000 form) and a method with one
 //! parameter. After each drains, DMA_GET_JMP_SHADOW, DMA_RSVD_SHADOW,
 //! DMA_DATA_SHADOW and DMA_DCOUNT are recorded together with the batch
-//! offsets of the jump word and its target.
-//!
-//! This is a measurement.
+//! offsets of the jump word and its target. The shadow values are recorded,
+//! not checked.
 //!
 //! Validates that:
 //! 1. Both batches drain without a pusher error.
