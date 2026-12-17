@@ -42,7 +42,7 @@ bool CheckError(const char* label, const PusherRun& r, uint32_t expected_code) {
     TEST_FAIL("%s: DMA_GET kept moving after the error.", label);
     pass = false;
   } else {
-    TEST_PASS("%s: DMA_GET held at word %u.", label, GetWord(r));
+    TEST_PASS("%s: DMA_GET held at word %d.", label, GetWord(r));
   }
   return pass;
 }
@@ -72,6 +72,9 @@ bool TestPfifoPusherReservedCommand::Test() {
           p[4] = 0;
         },
         &r);
+    if (!r.started) {
+      return CheckRecovered(w.label, r);
+    }
     pass &= CheckError(w.label, r, kErrorInvalidCmd);
     if (!ok) {
       return CheckRecovered(w.label, r) && false;
@@ -88,13 +91,17 @@ bool TestPfifoPusherDmaLimit::Test() {
     created = true;
   }
 
+  // The fault GETs are those measured on hardware: the pusher stops 8 bytes
+  // past the 8-byte unit that holds the limit, so up to two words beyond the
+  // limit are processed.
   static constexpr struct {
     const char* label;
     int32_t delta;
+    int32_t expected_get_word;
   } kLimits[] = {
-      {"limit W - 1", -1},
-      {"limit W", 0},
-      {"limit W + 3", 3},
+      {"limit W - 1", -1, 18},
+      {"limit W", 0, 20},
+      {"limit W + 3", 3, 20},
   };
 
   bool pass = true;
@@ -117,28 +124,25 @@ bool TestPfifoPusherDmaLimit::Test() {
           SetPusherDmaInstance(limit_dma.Inst);
         },
         [&] { SetPusherDmaInstance(original_inst); }, &r);
+    if (!r.started) {
+      return CheckRecovered(l.label, r);
+    }
 
-    LogPusherRun(l.label, r);
     TEST_INFO_EX(TestFields("case", l.label, "limit", Hex32(limit),
                             "limit_word", kLimitWord, "get_word", GetWord(r),
                             "error_code", ErrorCode(r)),
-                 "%s: limit %08X, fault %d at DMA_GET word %u (W = %u).",
+                 "%s: limit %08X, fault %d at DMA_GET word %d (W = %u).",
                  l.label, limit, r.raised, GetWord(r), kLimitWord);
 
-    if (l.delta < 0) {
-      if (r.raised && ErrorCode(r) == kErrorMemFault &&
-          GetWord(r) <= kLimitWord) {
-        TEST_PASS("%s: MEM_FAULT before word W.", l.label);
+    pass &= CheckError(l.label, r, kErrorMemFault);
+    if (r.raised) {
+      if (GetInBatch(r) && GetWord(r) == l.expected_get_word) {
+        TEST_PASS("%s: MEM_FAULT at DMA_GET word %d.", l.label, GetWord(r));
       } else {
-        TEST_FAIL("%s: raised %d, error %u, DMA_GET word %u.", l.label,
-                  r.raised, ErrorCode(r), GetWord(r));
-        pass = false;
-      }
-    } else if (l.delta == 3) {
-      if (r.drained || GetWord(r) > kLimitWord) {
-        TEST_PASS("%s: word W was processed.", l.label);
-      } else {
-        TEST_FAIL("%s: stopped at DMA_GET word %u.", l.label, GetWord(r));
+        TEST_FAIL_EX(
+            TestFields("expected", l.expected_get_word, "actual", GetWord(r)),
+            "%s: MEM_FAULT at DMA_GET word %d, expected %d.", l.label,
+            GetWord(r), l.expected_get_word);
         pass = false;
       }
     }
@@ -173,6 +177,9 @@ bool TestPfifoPusherShadowRegisters::Test() {
           p[6] = 0xC3C3C3C3;
         },
         &r);
+    if (!r.started) {
+      return CheckRecovered(run.label, r);
+    }
     LogPusherRun(run.label, r);
     TEST_INFO_EX(
         TestFields("case", run.label, "jump_word_offset", Hex32(r.base + 3 * 4),
@@ -187,7 +194,7 @@ bool TestPfifoPusherShadowRegisters::Test() {
     if (r.drained && !r.raised) {
       TEST_PASS("%s: batch drained without a pusher error.", run.label);
     } else {
-      TEST_FAIL("%s: raised %d, error %u, DMA_GET word %u.", run.label,
+      TEST_FAIL("%s: raised %d, error %u, DMA_GET word %d.", run.label,
                 r.raised, ErrorCode(r), GetWord(r));
       pass = false;
     }

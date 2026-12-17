@@ -10,6 +10,8 @@ constexpr uint32_t kCmdReturn = 0x00020000;
 }  // namespace
 
 bool TestPfifoPusherReturnWithoutCall::Test() {
+  // DMA_SUBROUTINE holds a return offset of word 3 with the active bit clear,
+  // so a RETURN that ignores the flag lands on the NOP instead of offset 0.
   PusherRun r;
   const bool ok = RunPusherBatch(
       5,
@@ -20,7 +22,13 @@ bool TestPfifoPusherReturnWithoutCall::Test() {
         p[3] = NonIncrementingHeader(NV097_NO_OPERATION, 1);
         p[4] = 0;
       },
-      &r);
+      [](uint32_t base) {
+        VIDEOREG(NV_PFIFO_CACHE1_DMA_SUBROUTINE) = base + 3 * 4;
+      },
+      [] {}, &r);
+  if (!r.started) {
+    return CheckRecovered("RETURN without CALL", r);
+  }
   // Recorded only: RETURN is reported to misbehave on NV2A hardware, so no
   // outcome is asserted.
   LogPusherRun("RETURN without CALL", r);
@@ -28,9 +36,10 @@ bool TestPfifoPusherReturnWithoutCall::Test() {
       TestFields("raised", static_cast<uint32_t>(r.raised), "drained",
                  static_cast<uint32_t>(r.drained), "error_code", ErrorCode(r),
                  "get_word", GetWord(r), "moved_after_error",
-                 static_cast<uint32_t>(r.moved_after_error)),
+                 static_cast<uint32_t>(r.moved_after_error),
+                 "preset_return_word", 3u),
       "RETURN without CALL: raised %d, drained %d, error %u, DMA_GET "
-      "word %u (RETURN at word 2).",
+      "word %d (RETURN at word 2, preset return offset at word 3).",
       r.raised, r.drained, ErrorCode(r), GetWord(r));
   return CheckRecovered("RETURN without CALL", r) && ok;
 }
@@ -53,6 +62,9 @@ bool TestPfifoPusherCallWhileActive::Test() {
         p[7] = 0;
       },
       &r);
+  if (!r.started) {
+    return CheckRecovered("CALL while active", r);
+  }
   LogPusherRun("CALL while active", r);
   TEST_INFO_EX(
       TestFields("raised", static_cast<uint32_t>(r.raised), "drained",
@@ -60,7 +72,7 @@ bool TestPfifoPusherCallWhileActive::Test() {
                  "get_word", GetWord(r), "subroutine", Hex32(r.subroutine),
                  "first_return", Hex32(r.base + 5 * 4), "second_return",
                  Hex32(r.base + 6 * 4)),
-      "CALL while active: raised %d, drained %d, error %u, DMA_GET word %u, "
+      "CALL while active: raised %d, drained %d, error %u, DMA_GET word %d, "
       "DMA_SUBROUTINE %08X (returns: first %08X, second %08X).",
       r.raised, r.drained, ErrorCode(r), GetWord(r), r.subroutine,
       r.base + 5 * 4, r.base + 6 * 4);

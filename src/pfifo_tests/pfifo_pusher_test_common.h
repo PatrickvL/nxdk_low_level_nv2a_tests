@@ -16,6 +16,7 @@ static constexpr uint32_t Call(uint32_t offset) { return offset | 2; }
 
 //! The pusher state recorded by RunPusherBatch().
 struct PusherRun {
+  bool started;   //!< PFIFO idled and the batch was kicked.
   uint32_t base;  //!< Batch start offset.
   uint32_t put;
   bool raised;   //!< DMA_PUSHER became pending.
@@ -28,6 +29,7 @@ struct PusherRun {
   uint32_t rsvd_shadow;
   uint32_t data_shadow;
   uint32_t intr0;
+  bool busy_at_recovery;  //!< DMA_PUSH was still busy when GET was reset.
   bool recovered;
 };
 
@@ -36,9 +38,14 @@ static inline uint32_t ErrorCode(const PusherRun& r) {
   return r.s.dma_state >> 29;
 }
 
-//! GET relative to the batch start, in words.
-static inline uint32_t GetWord(const PusherRun& r) {
-  return (r.s.dma_get - r.base) / 4;
+//! GET relative to the batch start, in words (negative if GET is before it).
+static inline int32_t GetWord(const PusherRun& r) {
+  return static_cast<int32_t>(r.s.dma_get - r.base) / 4;
+}
+
+//! Whether GET lies within the batch, from its first word to DMA_PUT.
+static inline bool GetInBatch(const PusherRun& r) {
+  return r.s.dma_get >= r.base && r.s.dma_get <= r.put;
 }
 
 //! Waits for PFIFO to idle, masks the DMA_PUSHER interrupt (saving
@@ -56,7 +63,8 @@ bool EndPusherBatch(PusherRun* r, uint32_t intr_en);
 //! Kicks the `num_words` words `build(p, base)` writes, with the DMA_PUSHER
 //! interrupt masked, and records the pusher state at the error (or once the
 //! batch drained). `setup(base)` runs just before the kick and `teardown()`
-//! after the error has been cleared. No logging happens inside.
+//! after the error has been cleared. Returns false, with `r->started` unset,
+//! if PFIFO did not idle first. No logging happens inside.
 template <typename Build, typename Setup, typename Teardown>
 bool RunPusherBatch(uint32_t num_words, Build build, Setup setup,
                     Teardown teardown, PusherRun* r) {
@@ -66,6 +74,7 @@ bool RunPusherBatch(uint32_t num_words, Build build, Setup setup,
   if (!p) {
     return false;
   }
+  r->started = true;
   build(p, r->base);
   r->put = r->base + num_words * 4;
   setup(r->base);
@@ -83,7 +92,8 @@ bool RunPusherBatch(uint32_t num_words, Build build, PusherRun* r) {
 //! Logs every recorded register of `r`.
 void LogPusherRun(const char* label, const PusherRun& r);
 
-//! Fails if PFIFO did not drain after the error was cleared.
+//! Fails if PFIFO did not idle before the batch, or did not drain after the
+//! error was cleared.
 bool CheckRecovered(const char* label, const PusherRun& r);
 
 #endif  // NXDK_LOW_LEVEL_NV2A_TESTS_PFIFO_PUSHER_TEST_COMMON_H

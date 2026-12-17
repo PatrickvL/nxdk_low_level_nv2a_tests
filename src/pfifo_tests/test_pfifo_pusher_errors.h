@@ -42,18 +42,19 @@ struct TestPfifoPusherReservedCommand {
 //! the batch start and swapped into NV_PFIFO_CACHE1_DMA_INSTANCE (the pbkit
 //! init sequence: caches and DMA_PUSH disabled, DMA_CTL cleared) for the run,
 //! then the original instance is restored. The batch is one non-incrementing
-//! NV097_NO_OPERATION method with kLimitBatchWords data words. For a word W in
-//! the middle of the batch, the limit is set to W - 1, W and W + 3: only the
-//! limit W tells "GET > limit" (W is fetched) from "GET >= limit" (fault at
-//! W).
+//! NV097_NO_OPERATION method with kLimitBatchWords data words. For the word W
+//! at byte offset 0x40 of the batch, the limit is set to W's byte offset - 1,
+//! + 0 and + 3.
 //!
-//! This is partly a measurement: the DMA_GET at the fault is recorded for each
-//! limit.
+//! The limit check is not exact to the word: on hardware the pusher stops with
+//! DMA_GET 8 bytes past the 8-byte unit that holds the limit byte, after
+//! processing up to two words beyond the limit (word 18 for limit 0x3F, word
+//! 20 for limits 0x40 and 0x43).
 //!
-//! Validates that:
-//! 1. With limit W - 1 the pusher faults with DMA_STATE bits 31:29 = 6
-//!    (MEM_FAULT) and does not process word W.
-//! 2. With limit W + 3 word W is processed (the fault, if any, is later).
+//! Validates that, for each limit:
+//! 1. The pusher raises the DMA_PUSHER interrupt with DMA_STATE bits 31:29 = 6
+//!    (MEM_FAULT) and DMA_GET stays put while the error is pending.
+//! 2. DMA_GET at the fault is the measured word (18, 20, 20).
 //! 3. PFIFO drains normally after the original DMA instance is restored.
 struct TestPfifoPusherDmaLimit {
   static constexpr const char* Name() { return "PFIFO Pusher DMA Limit"; }

@@ -14,7 +14,10 @@
 //! This is a measurement: RETURN is reported to misbehave on NV2A hardware,
 //! so the test records what the pusher does (interrupt, DMA_STATE error,
 //! DMA_GET, DMA_SUBROUTINE) without asserting an outcome. envytools documents
-//! error 3 (RET_SUBR_INACTIVE) here.
+//! error 3 (RET_SUBR_INACTIVE) here. Before the kick DMA_SUBROUTINE is set to
+//! the offset of the word after the RETURN with the active bit clear, so a
+//! RETURN that ignores the flag stays within the batch (DMA_GET then passes
+//! word 3) instead of jumping to offset 0.
 //!
 //! Validates that:
 //! 1. PFIFO drains normally after the recovery.

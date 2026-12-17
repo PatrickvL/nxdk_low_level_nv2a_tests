@@ -16,6 +16,21 @@ constexpr uint32_t kIntrDmaPusher = NV_PFIFO_INTR_0_DMA_PUSHER_PENDING;
 constexpr DWORD kRunTimeoutMs = 200;
 //! How long DMA_GET is watched after an error to see whether it still moves.
 constexpr DWORD kHaltWatchMs = 5;
+//! How long recovery waits for the pusher to stop fetching after DMA_PUSH is
+//! disabled.
+constexpr DWORD kPusherStopTimeoutMs = 10;
+
+//! Waits until DMA_PUSH reports the pusher idle. Returns false on timeout.
+bool WaitForPusherStopped() {
+  const DWORD start = GetTickCount();
+  while (VIDEOREG(NV_PFIFO_CACHE1_DMA_PUSH) &
+         NV_PFIFO_CACHE1_DMA_PUSH_STATE_BUSY) {
+    if (GetTickCount() - start >= kPusherStopTimeoutMs) {
+      return false;
+    }
+  }
+  return true;
+}
 
 void Snapshot(PusherRun* r) {
   r->s = ReadPfifoState();
@@ -65,8 +80,11 @@ void WaitForPusherBatch(PusherRun* r) {
   }
 
   // The pusher is stopped while GET moves off the faulting command, so
-  // clearing DMA_STATE cannot make it fault on that command again.
+  // clearing DMA_STATE cannot make it fault on that command again. A fetch
+  // still in flight (a timed-out batch) could move GET after it is reset, so
+  // the pusher must report idle first.
   VIDEOREG(NV_PFIFO_CACHE1_DMA_PUSH) = NV_PFIFO_CACHE1_DMA_PUSH_ACCESS_DISABLE;
+  r->busy_at_recovery = !WaitForPusherStopped();
   VIDEOREG(NV_PFIFO_CACHE1_DMA_GET) = VIDEOREG(NV_PFIFO_CACHE1_DMA_PUT);
   VIDEOREG(NV_PFIFO_CACHE1_DMA_SUBROUTINE) = 0;
   VIDEOREG(NV_PFIFO_CACHE1_DMA_STATE) =
@@ -94,14 +112,26 @@ void LogPusherRun(const char* label, const PusherRun& r) {
           "subroutine", Hex32(r.subroutine), "dcount", Hex32(r.dcount),
           "get_jmp_shadow", Hex32(r.jmp_shadow), "rsvd_shadow",
           Hex32(r.rsvd_shadow), "data_shadow", Hex32(r.data_shadow), "intr0",
-          Hex32(r.intr0), "cache1_status", Hex32(r.s.cache1_status)),
-      "%s: raised %d, error %u, DMA_GET word %u, DMA_STATE %08X, "
+          Hex32(r.intr0), "cache1_status", Hex32(r.s.cache1_status),
+          "busy_at_recovery", static_cast<uint32_t>(r.busy_at_recovery)),
+      "%s: raised %d, error %u, DMA_GET word %d, DMA_STATE %08X, "
       "SUBROUTINE %08X, RSVD_SHADOW %08X",
       label, r.raised, ErrorCode(r), GetWord(r), r.s.dma_state, r.subroutine,
       r.rsvd_shadow);
 }
 
 bool CheckRecovered(const char* label, const PusherRun& r) {
+  if (!r.started) {
+    TEST_FAIL("%s: PFIFO did not idle before the batch; nothing was kicked.",
+              label);
+    return false;
+  }
+  if (r.busy_at_recovery) {
+    TEST_INFO(
+        "%s: the pusher was still busy %u ms after DMA_PUSH was "
+        "disabled; GET was reset anyway.",
+        label, static_cast<uint32_t>(kPusherStopTimeoutMs));
+  }
   if (!r.recovered) {
     TEST_FAIL("%s: PFIFO did not drain after clearing the error.", label);
   }
