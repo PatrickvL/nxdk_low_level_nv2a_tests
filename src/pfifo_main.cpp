@@ -6,6 +6,7 @@
 
 #include "pfifo_tests/test_pfifo_cache1_depth.h"
 #include "pfifo_tests/test_pfifo_cache1_status_flags.h"
+#include "pfifo_tests/test_pfifo_pusher_errors.h"
 #include "test_runner.h"
 #include "test_suite.h"
 
@@ -18,6 +19,11 @@ static constexpr TestCase kTests[] = {
     TestCase::From<TestPfifoCache1DepthStart1C>(),
     TestCase::From<TestPfifoCache1DepthStart24>(),
     TestCase::From<TestPfifoCache1StatusFlags>(),
+    TestCase::From<TestPfifoPusherReservedCommand>(),
+    TestCase::From<TestPfifoPusherShadowRegisters>(),
+    // Last: an emulator that does not let the guest clear a DMA fault keeps
+    // PFIFO wedged afterwards.
+    TestCase::From<TestPfifoPusherDmaLimit>(),
 };
 
 int main() {
