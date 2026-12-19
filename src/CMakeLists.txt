@@ -303,6 +303,20 @@ create_test_xiso(
         test_suite.h
 )
 
+# pgraph_errors_test
+create_test_xiso(
+        pgraph_errors_test
+        "NV2A PGRAPH errors test"
+        investigatory_tests/pgraph_errors_main.cpp
+        investigatory_tests/pgraph_error_common.cpp
+        investigatory_tests/pgraph_error_common.h
+        investigatory_tests/test_pgraph_errors.cpp
+        investigatory_tests/test_pgraph_errors.h
+        pfifo_tests/pfifo_test_common.cpp
+        pfifo_tests/pfifo_test_common.h
+        test_suite.h
+)
+
 # pfifo_cache1_test
 create_test_xiso(
         pfifo_cache1_test
