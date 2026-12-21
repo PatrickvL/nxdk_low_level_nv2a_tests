@@ -303,6 +303,18 @@ create_test_xiso(
         test_suite.h
 )
 
+# pfifo_cache0_test
+create_test_xiso(
+        pfifo_cache0_test
+        "NV2A PFIFO CACHE0 test"
+        investigatory_tests/pfifo_cache0_main.cpp
+        investigatory_tests/test_pfifo_cache0.cpp
+        investigatory_tests/test_pfifo_cache0.h
+        pfifo_tests/pfifo_test_common.cpp
+        pfifo_tests/pfifo_test_common.h
+        test_suite.h
+)
+
 # pfifo_cache1_test
 create_test_xiso(
         pfifo_cache1_test
