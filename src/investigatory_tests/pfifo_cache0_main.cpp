@@ -15,8 +15,10 @@ static constexpr TestCase kTests[] = {
     TestCase::From<TestPfifoCache0Registers>(),
     TestCase::From<TestPfifoCache0Inject>(),
     TestCase::From<TestPfifoCache0InjectWithCache1Pending>(),
-    // Last: it switches the channel to PIO mode and back.
+    TestCase::From<TestPfifoCache0Cache1Priority>(),
+    // Last: they switch the channel to PIO mode and back.
     TestCase::From<TestPfifoPioRouting>(),
+    TestCase::From<TestPfifoPioRoutingCache0>(),
 };
 
 int main() {
