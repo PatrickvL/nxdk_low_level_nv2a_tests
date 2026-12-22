@@ -291,6 +291,18 @@ create_test_xiso(
         test_suite.h
 )
 
+# pgraph_flip_stall_test
+create_test_xiso(
+        pgraph_flip_stall_test
+        "NV2A PGRAPH flip stall test"
+        investigatory_tests/pgraph_flip_stall_main.cpp
+        investigatory_tests/test_pgraph_flip_stall.cpp
+        investigatory_tests/test_pgraph_flip_stall.h
+        pfifo_tests/pfifo_test_common.cpp
+        pfifo_tests/pfifo_test_common.h
+        test_suite.h
+)
+
 # pfifo_cache1_test
 create_test_xiso(
         pfifo_cache1_test
