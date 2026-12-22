@@ -27,7 +27,7 @@ constexpr uint32_t kPaletteBase = 0x00200000;
 constexpr uint32_t kNsourceLimitColor = 0x00000010;
 constexpr uint32_t kNsourceLimitZeta = 0x00000020;
 
-constexpr uint32_t kSurfaceFormatSwizzledA8R8G8B8Z16 = 0x06060218;
+constexpr uint32_t kSurfaceFormatSwizzledA8R8G8B8Z24S8 = 0x06060228;
 constexpr uint32_t kLinearPitch = kFramebufferWidth * 4;
 
 //! SET_TEXTURE_FORMAT word: context DMA A, border from colour, 2D, one level,
@@ -39,10 +39,12 @@ constexpr uint32_t kTexFormatLinearA8R8G8B8 = 0x12;
 constexpr uint32_t kTexFormatSwizzledA8R8G8B8 = 0x06;
 constexpr uint32_t kTexFormatDxt1 = 0x0C;
 
+constexpr uint32_t kWhite = 0x00FFFFFF;
+
 NV2AState* g_state;
 std::shared_ptr<PassthroughVertexShader> g_passthrough;
 
-//! A render state for the draw cases: an A8R8G8B8/Z16 640x480 target, the
+//! A render state for the draw cases: an A8R8G8B8/Z24S8 640x480 target, the
 //! passthrough vertex shader and the vertex diffuse as the final colour.
 NV2AState& DrawState() {
   if (!g_state) {
@@ -50,7 +52,7 @@ NV2AState& DrawState() {
     g_passthrough = std::make_shared<PassthroughVertexShader>();
   }
   auto& state = *g_state;
-  state.SetSurfaceFormat(NV2AState::SCF_A8R8G8B8, NV2AState::SZF_Z16,
+  state.SetSurfaceFormat(NV2AState::SCF_A8R8G8B8, NV2AState::SZF_Z24S8,
                          kFramebufferWidth, kFramebufferHeight);
   Pushbuffer::Begin();
   Pushbuffer::Push(NV097_SET_SURFACE_PITCH,
@@ -119,7 +121,6 @@ bool TestPgraphTexturePaletteAlignment::Test() {
       {"64-aligned, bits 5:4 set", kPaletteBase + 0x40 + 0x30},
   };
 
-  bool ok = true;
   for (const auto& c : kCases) {
     PgraphRun r;
     const uint32_t data = c.data | 1;  // context DMA A
@@ -139,9 +140,14 @@ bool TestPgraphTexturePaletteAlignment::Test() {
                  "predicts TEXPALETTE0 %08X; measured error %d, TEXPALETTE0 "
                  "%08X.",
                  c.label, data, data & kPaletteKeptBits, r.raised, readback);
-    ok &= CheckPgraphRecovered(c.label, r);
+    if (!CheckPgraphRecovered(c.label, r)) {
+      return false;
+    }
   }
-  return ok;
+  Pushbuffer::Begin();
+  Pushbuffer::Push(NV097_SET_TEXTURE_PALETTE, 0);
+  Pushbuffer::End();
+  return true;
 }
 
 bool TestPgraphSurfacePitchAlignment::Test() {
@@ -160,7 +166,6 @@ bool TestPgraphSurfacePitchAlignment::Test() {
       {"swizzled, colour 16-aligned", true, kLinearPitch + 0x10, kLinearPitch},
   };
 
-  bool ok = true;
   for (const auto& c : kCases) {
     PgraphRun r;
     const uint32_t pitch =
@@ -172,7 +177,7 @@ bool TestPgraphSurfacePitchAlignment::Test() {
           Pushbuffer::Begin();
           if (swizzled) {
             Pushbuffer::Push(NV097_SET_SURFACE_FORMAT,
-                             kSurfaceFormatSwizzledA8R8G8B8Z16);
+                             kSurfaceFormatSwizzledA8R8G8B8Z24S8);
           }
           Pushbuffer::Push(NV097_SET_SURFACE_PITCH, pitch);
           Pushbuffer::End();
@@ -184,10 +189,12 @@ bool TestPgraphSurfacePitchAlignment::Test() {
                  "%s: pitch word %08X; error predicts a trap at 020C, "
                  "accepted predicts none; measured error %d at %04X.",
                  c.label, pitch, r.raised, r.raised ? TrappedMethod(r) : 0);
-    ok &= CheckPgraphRecovered(c.label, r);
+    if (!CheckPgraphRecovered(c.label, r)) {
+      return false;
+    }
     RestorePbkitTarget();
   }
-  return ok;
+  return true;
 }
 
 bool TestPgraphTextureControl1Pitch::Test() {
@@ -203,7 +210,6 @@ bool TestPgraphTextureControl1Pitch::Test() {
       {"DXT1, pitch 80", kTexFormatDxt1, 0x50},
   };
 
-  bool ok = true;
   for (const auto& c : kCases) {
     PgraphRun r;
     const uint32_t format = TextureFormat(c.format);
@@ -222,9 +228,16 @@ bool TestPgraphTextureControl1Pitch::Test() {
                  "%s: error predicts a trap at 1B10 (XODK: every format), "
                  "accepted predicts none; measured error %d at %04X.",
                  c.label, r.raised, r.raised ? TrappedMethod(r) : 0);
-    ok &= CheckPgraphRecovered(c.label, r);
+    if (!CheckPgraphRecovered(c.label, r)) {
+      return false;
+    }
   }
-  return ok;
+  Pushbuffer::Begin();
+  Pushbuffer::Push(NV097_SET_TEXTURE_FORMAT,
+                   TextureFormat(kTexFormatLinearA8R8G8B8));
+  Pushbuffer::Push(NV097_SET_TEXTURE_CONTROL1, 0x40 << 16);
+  Pushbuffer::End();
+  return true;
 }
 
 bool TestPgraphWriteNothingDraw::Test() {
@@ -272,22 +285,30 @@ bool TestPgraphWriteNothingDraw::Test() {
           state.End();
         },
         &r);
-    VIDEOREG(kPgraphDebug7) = saved_debug7;
     LogPgraphRun(c.label, r);
+    if (!CheckPgraphRecovered(c.label, r)) {
+      return false;
+    }
+    VIDEOREG(kPgraphDebug7) = saved_debug7;
+    const uint32_t pixel = ReadPixel(24, 24);
+    const bool limit_color = r.raised && (r.nsource & kNsourceLimitColor);
+    const bool limit_zeta = r.raised && (r.nsource & kNsourceLimitZeta);
     TEST_INFO_EX(
         TestFields("case", c.label, "limit_color",
-                   static_cast<uint32_t>((r.nsource & kNsourceLimitColor) != 0),
-                   "limit_zeta",
-                   static_cast<uint32_t>((r.nsource & kNsourceLimitZeta) != 0),
+                   static_cast<uint32_t>(limit_color), "limit_zeta",
+                   static_cast<uint32_t>(limit_zeta), "pixel", Hex32(pixel),
                    "debug7", Hex32(saved_debug7 | kDebug7SurfaceWriteCheck)),
         "%s: XODK predicts LIMIT_COLOR | LIMIT_ZETA, none predicts no error; "
         "measured error %d, LIMIT_COLOR %d, LIMIT_ZETA %d, trapped at %04X "
-        "(BEGIN_END 17FC).",
-        c.label, r.raised, r.raised && (r.nsource & kNsourceLimitColor),
-        r.raised && (r.nsource & kNsourceLimitZeta),
-        r.raised ? TrappedMethod(r) : 0);
-    ok &= CheckPgraphRecovered(c.label, r);
+        "(BEGIN_END 17FC), pixel %06X.",
+        c.label, r.raised, limit_color, limit_zeta,
+        r.raised ? TrappedMethod(r) : 0, pixel);
+    if (c.color_mask && pixel != kWhite) {
+      TEST_FAIL("%s: the triangle was not drawn.", c.label);
+      ok = false;
+    }
   }
+  DrawState();
   RestorePbkitTarget();
   return ok;
 }
@@ -349,6 +370,7 @@ bool TestPgraphDrawArraysStartLimit::Test() {
           }
           Pushbuffer::Push(NV097_SET_VERTEX_DATA_ARRAY_OFFSET, array_offset);
           Pushbuffer::Push(NV097_SET_VERTEX_DATA4UB + 3 * 4, 0xFFFFFFFF);
+          Pushbuffer::Push(NV097_BREAK_VERTEX_BUFFER_CACHE, 0);
           Pushbuffer::Push(NV097_SET_BEGIN_END,
                            NV097_SET_BEGIN_END_OP_TRIANGLES);
           Pushbuffer::Push(NV097_DRAW_ARRAYS, (2u << 24) | start);
@@ -356,11 +378,14 @@ bool TestPgraphDrawArraysStartLimit::Test() {
           Pushbuffer::End();
         },
         &r);
+    LogPgraphRun(c.label, r);
+    if (!CheckPgraphRecovered(c.label, r)) {
+      return false;
+    }
     uint32_t pixels[std::size(kBoxes)];
     for (uint32_t i = 0; i < std::size(kBoxes); ++i) {
       pixels[i] = ReadPixel(static_cast<uint32_t>(kBoxes[i].left) + 8, 24);
     }
-    LogPgraphRun(c.label, r);
     TEST_INFO_EX(TestFields("case", c.label, "start", Hex32(c.start), "box_a",
                             Hex32(pixels[0]), "box_b", Hex32(pixels[1]),
                             "box_c", Hex32(pixels[2])),
@@ -374,7 +399,12 @@ bool TestPgraphDrawArraysStartLimit::Test() {
                  c.start == 0xFFFD ? "C" : "A", r.raised,
                  r.raised ? TrappedMethod(r) : 0, pixels[0], pixels[1],
                  pixels[2]);
-    ok &= CheckPgraphRecovered(c.label, r);
+    if (c.start <= 0xFFFF &&
+        (pixels[0] != (c.start == 0 ? kWhite : 0) || pixels[1] != 0 ||
+         pixels[2] != (c.start == 0xFFFD ? kWhite : 0))) {
+      TEST_FAIL("%s: expected only its own box to be drawn.", c.label);
+      ok = false;
+    }
   }
   RestorePbkitTarget();
   MmFreeContiguousMemory(vertices);
