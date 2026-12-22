@@ -25,8 +25,10 @@ constexpr uint32_t kOccludeStencilEn = 1 << 1;
 // The value pb_init sends.
 constexpr uint32_t kOccludePbkitDefault = kOccludeZEn | kOccludeStencilEn;
 
-// PGRAPH register that xemu names NV_PGRAPH_ZCOMPRESSOCCLUDE.
+// PGRAPH register that xemu names NV_PGRAPH_ZCOMPRESSOCCLUDE. Hardware keeps
+// the method value in bits 2:1.
 constexpr uint32_t kPgraphZCompressOcclude = 0x00401A84;
+constexpr uint32_t kZCompressOccludeShift = 1;
 // pbkit's NV_PGRAPH_UNKNOWN_400B80 (ROP settings incl. "always read Z").
 constexpr uint32_t kPgraphRopSettings = 0x00400B80;
 
@@ -96,6 +98,13 @@ struct DepthFormat {
   bool stencil;
 };
 
+//! A quad edge's depth in `format`.
+uint32_t EdgeDepth(const DepthFormat& format, int32_t quarters, int32_t units) {
+  const int32_t quarter = static_cast<int32_t>((format.max_depth + 1) / 4);
+  return static_cast<uint32_t>(static_cast<int32_t>(format.mid_depth) +
+                               quarters * quarter + units);
+}
+
 constexpr DepthFormat kFormats[] = {
     {"Z16", NV2AState::SZF_Z16, kZ16Pitch, 0xFFFF, 0x8000, false},
     {"Z24S8", NV2AState::SZF_Z24S8, kZ24S8Pitch, 0xFFFFFF, 0x800000, true},
@@ -116,38 +125,92 @@ constexpr TileModeInfo kTileModes[] = {
 
 enum class StencilMode { kOff, kEqual0, kEqual1 };
 
-//! Quad A is drawn at d with LEQUAL onto depth cleared to the maximum; quad B
-//! at d + b_offset with depth_func. b_wins: what the depth (and stencil)
-//! function selects.
+//! Which samples B covers when the depth (and stencil) function decides.
+enum class Winner {
+  kA,          //!< None.
+  kB,          //!< All.
+  kBRightHalf  //!< The samples right of the centre (the sloped cases).
+};
+
+//! A quad's depth at its left and right edges: the middle of the range plus
+//! `units` depth units plus `quarters` quarters of the range, at each edge.
+struct QuadDepth {
+  int32_t left_quarters;
+  int32_t right_quarters;
+  int32_t units;
+
+  [[nodiscard]] bool Flat() const { return left_quarters == right_quarters; }
+};
+
+//! Quad A is drawn with LEQUAL onto depth cleared to the maximum, then quad B
+//! with depth_func. `winner` is what the depth (and stencil) function selects.
+//! `measured`: the case ran on an Xbox, with every method value and tile
+//! setup matching the function; it is asserted for all of them. Unmeasured
+//! cases are asserted only in the no-tile, method 0 baseline. `timed`: the
+//! reject timing test also times B, which is rejected everywhere.
 struct Scenario {
   const char* name;
   uint32_t depth_func;
-  int32_t b_offset;
+  QuadDepth a;
+  QuadDepth b;
   StencilMode stencil;
-  bool b_wins;
+  Winner winner;
+  bool measured;
+  bool timed;
 };
 
+constexpr QuadDepth kMid{0, 0, 0};
+constexpr QuadDepth kMidPlus1{0, 0, 1};
+constexpr QuadDepth kMidMinus1{0, 0, -1};
+constexpr QuadDepth kQuarterNearer{-1, -1, 0};
+constexpr QuadDepth kQuarterFarther{1, 1, 0};
+//! Nearer than the middle at the left edge, farther at the right.
+constexpr QuadDepth kSlopedAway{-1, 1, 0};
+//! Farther at the left edge, nearer at the right.
+constexpr QuadDepth kSlopedTowards{1, -1, 0};
+
 constexpr Scenario kScenarios[] = {
-    {"LEQUAL, B at d", NV097_SET_DEPTH_FUNC_V_LEQUAL, 0, StencilMode::kOff,
-     true},
-    {"LEQUAL, B 1 unit farther", NV097_SET_DEPTH_FUNC_V_LEQUAL, 1,
-     StencilMode::kOff, false},
-    {"LEQUAL, B 1 unit nearer", NV097_SET_DEPTH_FUNC_V_LEQUAL, -1,
-     StencilMode::kOff, true},
-    {"LESS, B at d", NV097_SET_DEPTH_FUNC_V_LESS, 0, StencilMode::kOff, false},
-    {"LESS, B 1 unit nearer", NV097_SET_DEPTH_FUNC_V_LESS, -1,
-     StencilMode::kOff, true},
-    {"EQUAL, B at d", NV097_SET_DEPTH_FUNC_V_EQUAL, 0, StencilMode::kOff, true},
-    {"GEQUAL, B at d", NV097_SET_DEPTH_FUNC_V_GEQUAL, 0, StencilMode::kOff,
-     true},
-    {"GREATER, B at d", NV097_SET_DEPTH_FUNC_V_GREATER, 0, StencilMode::kOff,
-     false},
-    {"GREATER, B 1 unit farther", NV097_SET_DEPTH_FUNC_V_GREATER, 1,
-     StencilMode::kOff, true},
+    {"LEQUAL, B at d", NV097_SET_DEPTH_FUNC_V_LEQUAL, kMid, kMid,
+     StencilMode::kOff, Winner::kB, true, false},
+    {"LEQUAL, B 1 unit farther", NV097_SET_DEPTH_FUNC_V_LEQUAL, kMid, kMidPlus1,
+     StencilMode::kOff, Winner::kA, true, true},
+    {"LEQUAL, B 1 unit nearer", NV097_SET_DEPTH_FUNC_V_LEQUAL, kMid, kMidMinus1,
+     StencilMode::kOff, Winner::kB, true, false},
+    {"LESS, B at d", NV097_SET_DEPTH_FUNC_V_LESS, kMid, kMid, StencilMode::kOff,
+     Winner::kA, true, false},
+    {"LESS, B 1 unit nearer", NV097_SET_DEPTH_FUNC_V_LESS, kMid, kMidMinus1,
+     StencilMode::kOff, Winner::kB, true, false},
+    {"EQUAL, B at d", NV097_SET_DEPTH_FUNC_V_EQUAL, kMid, kMid,
+     StencilMode::kOff, Winner::kB, true, false},
+    {"GEQUAL, B at d", NV097_SET_DEPTH_FUNC_V_GEQUAL, kMid, kMid,
+     StencilMode::kOff, Winner::kB, true, false},
+    {"GREATER, B at d", NV097_SET_DEPTH_FUNC_V_GREATER, kMid, kMid,
+     StencilMode::kOff, Winner::kA, true, false},
+    {"GREATER, B 1 unit farther", NV097_SET_DEPTH_FUNC_V_GREATER, kMid,
+     kMidPlus1, StencilMode::kOff, Winner::kB, true, false},
     {"stencil EQUAL 0 after A wrote 1, B 1 unit nearer",
-     NV097_SET_DEPTH_FUNC_V_LEQUAL, -1, StencilMode::kEqual0, false},
+     NV097_SET_DEPTH_FUNC_V_LEQUAL, kMid, kMidMinus1, StencilMode::kEqual0,
+     Winner::kA, true, true},
     {"stencil EQUAL 1 after A wrote 1, B 1 unit nearer",
-     NV097_SET_DEPTH_FUNC_V_LEQUAL, -1, StencilMode::kEqual1, true},
+     NV097_SET_DEPTH_FUNC_V_LEQUAL, kMid, kMidMinus1, StencilMode::kEqual1,
+     Winner::kB, true, false},
+    // A large depth difference: the depths of the first round's timed reject
+    // case (A at 1/4 of the range, B at 3/4), and the reverse.
+    {"LEQUAL, A at 1/4, B at 3/4 of the range", NV097_SET_DEPTH_FUNC_V_LEQUAL,
+     kQuarterNearer, kQuarterFarther, StencilMode::kOff, Winner::kA, false,
+     true},
+    {"LEQUAL, A at 3/4, B at 1/4 of the range", NV097_SET_DEPTH_FUNC_V_LEQUAL,
+     kQuarterFarther, kQuarterNearer, StencilMode::kOff, Winner::kB, false,
+     false},
+    // Intersecting quads: B wins right of the centre.
+    {"LEQUAL, A sloped away, B flat at d", NV097_SET_DEPTH_FUNC_V_LEQUAL,
+     kSlopedAway, kMid, StencilMode::kOff, Winner::kBRightHalf, false, false},
+    {"LEQUAL, A sloped away, B sloped towards", NV097_SET_DEPTH_FUNC_V_LEQUAL,
+     kSlopedAway, kSlopedTowards, StencilMode::kOff, Winner::kBRightHalf, false,
+     false},
+    {"GREATER, A sloped towards, B flat at d", NV097_SET_DEPTH_FUNC_V_GREATER,
+     kSlopedTowards, kMid, StencilMode::kOff, Winner::kBRightHalf, false,
+     false},
 };
 
 //! One tile region's PFB and PGRAPH registers.
@@ -382,16 +445,27 @@ class ZcullTarget {
   //! Clears colour, depth (to the format's maximum) and stencil (to 0).
   void Clear() { state_.Clear(kClearColor, format_->max_depth, 0); }
 
+  //! A quad whose depth runs linearly from `z_left` to `z_right`.
   void DrawQuad(float left, float top, float right, float bottom,
-                uint32_t depth, float r, float g, float b) {
-    const auto z = static_cast<float>(depth);
+                uint32_t z_left, uint32_t z_right, float r, float g, float b) {
+    const auto zl = static_cast<float>(z_left);
+    const auto zr = static_cast<float>(z_right);
     state_.Begin(NV2AState::PRIMITIVE_QUADS);
     state_.SetDiffuse(r, g, b, 1.0f);
-    state_.SetVertex(left, top, z, 1.0f);
-    state_.SetVertex(right, top, z, 1.0f);
-    state_.SetVertex(right, bottom, z, 1.0f);
-    state_.SetVertex(left, bottom, z, 1.0f);
+    state_.SetVertex(left, top, zl, 1.0f);
+    state_.SetVertex(right, top, zr, 1.0f);
+    state_.SetVertex(right, bottom, zr, 1.0f);
+    state_.SetVertex(left, bottom, zl, 1.0f);
     state_.End();
+  }
+
+  //! Quad A (green) or B (magenta) of a scenario, at `depth`.
+  void DrawScenarioQuad(float left, float top, float right, float bottom,
+                        const QuadDepth& depth, bool b) {
+    DrawQuad(left, top, right, bottom,
+             EdgeDepth(*format_, depth.left_quarters, depth.units),
+             EdgeDepth(*format_, depth.right_quarters, depth.units),
+             b ? 1.0f : 0.0f, b ? 0.0f : 1.0f, b ? 1.0f : 0.0f);
   }
 
   //! The depth and stencil at (x, y), read through the framebuffer window.
@@ -453,10 +527,36 @@ void SetDepthStencil(uint32_t depth_func, StencilMode stencil, bool first) {
   Pushbuffer::End();
 }
 
+const char* ExpectedName(Winner winner) {
+  switch (winner) {
+    case Winner::kA:
+      return "A";
+    case Winner::kB:
+      return "B";
+    case Winner::kBRightHalf:
+      return "A left, B right";
+  }
+  return "?";
+}
+
+//! Whether B should cover the sample in column `x`.
+bool ExpectB(Winner winner, uint32_t x) {
+  switch (winner) {
+    case Winner::kA:
+      return false;
+    case Winner::kB:
+      return true;
+    case Winner::kBRightHalf:
+      return x > kCentreX;
+  }
+  return false;
+}
+
 struct PixelResult {
   uint32_t a_samples = 0;
   uint32_t b_samples = 0;
   uint32_t other_samples = 0;
+  uint32_t unexpected_samples = 0;  //!< Not the colour the function selects.
   uint32_t centre_rgb = 0;
   uint32_t centre_depth = 0;
   uint32_t centre_stencil = 0;
@@ -471,11 +571,11 @@ PixelResult RunScenario(ZcullTarget& target, const DepthFormat& format,
   SetOcclude(occlude);
   target.Clear();
   SetDepthStencil(NV097_SET_DEPTH_FUNC_V_LEQUAL, scenario.stencil, true);
-  target.DrawQuad(kQuadLeft, kQuadTop, kQuadRight, kQuadBottom,
-                  format.mid_depth, 0.0f, 1.0f, 0.0f);
+  target.DrawScenarioQuad(kQuadLeft, kQuadTop, kQuadRight, kQuadBottom,
+                          scenario.a, false);
   SetDepthStencil(scenario.depth_func, scenario.stencil, false);
-  target.DrawQuad(kQuadLeft, kQuadTop, kQuadRight, kQuadBottom,
-                  format.mid_depth + scenario.b_offset, 1.0f, 0.0f, 1.0f);
+  target.DrawScenarioQuad(kQuadLeft, kQuadTop, kQuadRight, kQuadBottom,
+                          scenario.b, true);
   NV2AState::PBKitBusyWait();
 
   PixelResult result;
@@ -488,6 +588,9 @@ PixelResult RunScenario(ZcullTarget& target, const DepthFormat& format,
         ++result.b_samples;
       } else {
         ++result.other_samples;
+      }
+      if (rgb != (ExpectB(scenario.winner, x) ? kColorB : kColorA)) {
+        ++result.unexpected_samples;
       }
     }
   }
@@ -521,20 +624,28 @@ bool TestOccludeZStencilRegister::Test() {
         pfb.base, pfb.limit, pfb.pitch, pfb.zcomp, pgraph.base, pgraph.zcomp);
   }
 
+  bool ok = true;
   for (uint32_t value = 0; value <= kOccludePbkitDefault; ++value) {
     const uint32_t intr_before = VIDEOREG(NV_PGRAPH_INTR);
     SetOcclude(value);
     NV2AState::PBKitBusyWait();
     const uint32_t reg = VIDEOREG(kPgraphZCompressOcclude);
     const uint32_t fresh = ClearNewPgraphIntr(intr_before);
-    TEST_INFO_EX(TestFields("value", value, "zcompressocclude", Hex32(reg),
-                            "pgraph_intr", Hex32(fresh)),
-                 "OCCLUDE_ZSTENCIL_EN %u: 0x401A84 %08X, new PGRAPH_INTR %08X",
-                 value, reg, fresh);
+    const uint32_t expected = value << kZCompressOccludeShift;
+    TEST_INFO_EX(
+        TestFields("value", value, "zcompressocclude", Hex32(reg), "expected",
+                   Hex32(expected), "pgraph_intr", Hex32(fresh)),
+        "OCCLUDE_ZSTENCIL_EN %u: 0x401A84 %08X, new PGRAPH_INTR %08X", value,
+        reg, fresh);
+    if (reg != expected) {
+      TEST_FAIL("OCCLUDE_ZSTENCIL_EN %u: expected 0x401A84 %08X, read %08X.",
+                value, expected, reg);
+      ok = false;
+    }
   }
   SetOcclude(kOccludePbkitDefault);
   NV2AState::PBKitBusyWait();
-  return true;
+  return ok;
 }
 
 bool TestOccludeZStencilPixels::Test() {
@@ -560,34 +671,41 @@ bool TestOccludeZStencilPixels::Test() {
             continue;
           }
           const PixelResult r = RunScenario(target, format, occlude, scenario);
+          const char* expected = ExpectedName(scenario.winner);
+          // The sloped quads meet at the centre, so its depth is not checked.
+          const bool flat = scenario.a.Flat() && scenario.b.Flat();
+          const QuadDepth& front =
+              scenario.winner == Winner::kB ? scenario.b : scenario.a;
           const uint32_t expected_depth =
-              format.mid_depth + (scenario.b_wins ? scenario.b_offset : 0);
-          const uint32_t samples = std::size(kSampleX) * std::size(kSampleY);
-          const bool matches =
-              (scenario.b_wins ? r.b_samples : r.a_samples) == samples;
+              EdgeDepth(format, front.left_quarters, front.units);
+          const bool matches = r.unexpected_samples == 0;
+          const bool depth_ok = !flat || r.centre_depth == expected_depth;
           deviations += matches ? 0 : 1;
           const bool baseline = tile.mode == TileMode::kNone && occlude == 0;
+          const bool asserted = scenario.measured || baseline;
           auto fields = TestFields(
               "format", format.name, "tile", tile.name, "occlude", occlude,
-              "case", scenario.name, "expected", scenario.b_wins ? "B" : "A",
-              "matches_depth_func", matches, "a_samples", r.a_samples,
+              "case", scenario.name, "expected", expected, "matches_depth_func",
+              matches, "asserted", asserted, "a_samples", r.a_samples,
               "b_samples", r.b_samples, "other_samples", r.other_samples,
               "centre_rgb", Hex32(r.centre_rgb), "centre_depth",
-              Hex32(r.centre_depth), "expected_depth", Hex32(expected_depth),
-              "centre_stencil", r.centre_stencil, "pgraph_intr",
-              Hex32(r.pgraph_intr));
-          if (baseline && !matches) {
+              Hex32(r.centre_depth), "expected_depth",
+              Hex32(flat ? expected_depth : 0), "centre_stencil",
+              r.centre_stencil, "pgraph_intr", Hex32(r.pgraph_intr));
+          if (asserted && !(matches && depth_ok)) {
             ok = false;
             TEST_FAIL_EX(std::move(fields),
-                         "%s %s occlude %u, %s: expected %s on all %u "
-                         "samples, got A %u B %u other %u",
+                         "%s %s occlude %u, %s: expected %s, got A %u B %u "
+                         "other %u (%u unexpected), centre depth %X "
+                         "(expected %X)",
                          format.name, tile.name, occlude, scenario.name,
-                         scenario.b_wins ? "B" : "A", samples, r.a_samples,
-                         r.b_samples, r.other_samples);
-          } else if (baseline) {
+                         expected, r.a_samples, r.b_samples, r.other_samples,
+                         r.unexpected_samples, r.centre_depth,
+                         flat ? expected_depth : r.centre_depth);
+          } else if (asserted) {
             TEST_PASS_EX(std::move(fields), "%s %s occlude %u, %s: %s",
                          format.name, tile.name, occlude, scenario.name,
-                         scenario.b_wins ? "B" : "A");
+                         expected);
           } else {
             TEST_INFO_EX(std::move(fields),
                          "%s %s occlude %u, %s: A %u B %u other %u, centre "
@@ -617,51 +735,64 @@ bool TestOccludeZStencilRejectTiming::Test() {
     return false;
   }
 
-  constexpr uint32_t kOccludeValues[] = {0, kOccludePbkitDefault};
   for (const auto& format : kFormats) {
     for (const auto& tile : kTileModes) {
       if (!target.Bind(format, tile.mode)) {
         TEST_ERROR("%s %s: tile registers did not agree.", format.name,
                    tile.name);
       }
-      const uint32_t near_depth = format.max_depth / 4;
-      const uint32_t far_depth = format.max_depth / 4 * 3;
-      for (uint32_t occlude : kOccludeValues) {
-        uint64_t fastest = ~0ull;
-        uint32_t intr = 0;
-        for (int repeat = 0; repeat < kTimingRepeats; ++repeat) {
-          NV2AState::PBKitFlushPushbufer();
-          const uint32_t intr_before = VIDEOREG(NV_PGRAPH_INTR);
-          SetOcclude(occlude);
-          target.Clear();
-          SetDepthStencil(NV097_SET_DEPTH_FUNC_V_LEQUAL, StencilMode::kOff,
-                          true);
-          target.DrawQuad(0.0f, 0.0f, kFramebufferWidth, kFramebufferHeight,
-                          near_depth, 0.0f, 1.0f, 0.0f);
-          NV2AState::PBKitBusyWait();
-
-          const uint64_t start = ReadPtimer();
-          for (uint32_t quad = 0; quad < kRejectedQuads; ++quad) {
-            target.DrawQuad(0.0f, 0.0f, kFramebufferWidth, kFramebufferHeight,
-                            far_depth, 1.0f, 0.0f, 1.0f);
-          }
-          NV2AState::PBKitBusyWait();
-          const uint64_t elapsed = ReadPtimer() - start;
-          if (elapsed < fastest) {
-            fastest = elapsed;
-          }
-          intr |= ClearNewPgraphIntr(intr_before);
+      for (const auto& timed : kScenarios) {
+        const Scenario* scenario = &timed;
+        if (!scenario->timed ||
+            (scenario->stencil != StencilMode::kOff && !format.stencil)) {
+          continue;
         }
-        const uint32_t centre = ReadColor(kCentreX, kCentreY);
-        TEST_INFO_EX(
-            TestFields("format", format.name, "tile", tile.name, "occlude",
-                       occlude, "rejected_quads", kRejectedQuads,
-                       "ptimer_ticks", static_cast<uint32_t>(fastest),
-                       "centre_rgb", Hex32(centre), "pgraph_intr", Hex32(intr)),
-            "%s %s occlude %u: %u rejected quads in %u PTIMER ticks "
-            "(centre %06X)",
-            format.name, tile.name, occlude, kRejectedQuads,
-            static_cast<uint32_t>(fastest), centre);
+        uint64_t method0 = 0;
+        for (uint32_t occlude = 0; occlude <= kOccludePbkitDefault; ++occlude) {
+          uint64_t fastest = ~0ull;
+          uint32_t intr = 0;
+          for (int repeat = 0; repeat < kTimingRepeats; ++repeat) {
+            NV2AState::PBKitFlushPushbufer();
+            const uint32_t intr_before = VIDEOREG(NV_PGRAPH_INTR);
+            SetOcclude(occlude);
+            target.Clear();
+            SetDepthStencil(NV097_SET_DEPTH_FUNC_V_LEQUAL, scenario->stencil,
+                            true);
+            target.DrawScenarioQuad(0.0f, 0.0f, kFramebufferWidth,
+                                    kFramebufferHeight, scenario->a, false);
+            SetDepthStencil(scenario->depth_func, scenario->stencil, false);
+            NV2AState::PBKitBusyWait();
+
+            const uint64_t start = ReadPtimer();
+            for (uint32_t quad = 0; quad < kRejectedQuads; ++quad) {
+              target.DrawScenarioQuad(0.0f, 0.0f, kFramebufferWidth,
+                                      kFramebufferHeight, scenario->b, true);
+            }
+            NV2AState::PBKitBusyWait();
+            const uint64_t elapsed = ReadPtimer() - start;
+            if (elapsed < fastest) {
+              fastest = elapsed;
+            }
+            intr |= ClearNewPgraphIntr(intr_before);
+          }
+          if (occlude == 0) {
+            method0 = fastest;
+          }
+          const uint32_t percent =
+              method0 ? static_cast<uint32_t>(fastest * 100 / method0) : 0;
+          const uint32_t centre = ReadColor(kCentreX, kCentreY);
+          TEST_INFO_EX(
+              TestFields("format", format.name, "tile", tile.name, "case",
+                         scenario->name, "occlude", occlude, "rejected_quads",
+                         kRejectedQuads, "ptimer_ticks",
+                         static_cast<uint32_t>(fastest), "percent_of_method_0",
+                         percent, "centre_rgb", Hex32(centre), "pgraph_intr",
+                         Hex32(intr)),
+              "%s %s, %s, occlude %u: %u rejected quads in %u PTIMER ticks "
+              "(%u%% of method 0, centre %06X)",
+              format.name, tile.name, scenario->name, occlude, kRejectedQuads,
+              static_cast<uint32_t>(fastest), percent, centre);
+        }
       }
     }
   }
