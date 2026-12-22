@@ -303,6 +303,16 @@ create_test_xiso(
         test_suite.h
 )
 
+# occlude_zstencil_test
+create_test_xiso(
+        occlude_zstencil_test
+        "NV2A OCCLUDE_ZSTENCIL_EN / Z-cull test"
+        investigatory_tests/occlude_zstencil_main.cpp
+        investigatory_tests/test_occlude_zstencil.cpp
+        investigatory_tests/test_occlude_zstencil.h
+        test_suite.h
+)
+
 # pfifo_cache1_test
 create_test_xiso(
         pfifo_cache1_test
