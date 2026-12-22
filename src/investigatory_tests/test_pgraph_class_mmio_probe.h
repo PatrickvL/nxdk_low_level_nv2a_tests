@@ -12,13 +12,25 @@
 //! 0x600000, so these tests sweep 0x410000-0x5FFFFF in 0x2000-byte steps, the
 //! subchannel size of the USER area, which also covers 0x10000-byte areas.
 //!
+//! The NV1 ACCESS register (0x4006A4) has no documented successor with a HOST
+//! bit: from NV4 on, envytools (rnndb/graph/nv4_pgraph.xml) lists only
+//! FIFO_ACCESS at 0x400720, a single enable for PFIFO, which nouveau toggles
+//! around context switches (nvkm/engine/gr/nv20.c). The sweeps therefore run
+//! without any extra enable, and an area that needs one would not be found.
+//!
 //! The write sweeps can run any method of any class at offset 0x1D90 of a
-//! candidate area, so they may hang the console. Run this suite on hardware
-//! only on purpose. The values found are logged as INFO events; a test fails
-//! only if PFIFO and PGRAPH do not work afterwards.
+//! candidate area. On hardware (abaire, two runs at 2b641b0) the suite ran
+//! without hanging and found no responding block. Each block is logged before
+//! it is written, so a hang still shows which block caused it. The PFIFO and
+//! PGRAPH interrupts are masked during the sweeps, so pbkit's handler cannot
+//! clear CACHE_ERROR, ILLEGAL_MTHD or MISSING_HW before the sweep reads them;
+//! the mask is restored afterwards. The hits are logged as INFO events.
 
 //! Reads offsets 0x0000 and 0x1D90 of every 0x2000-byte block in the sweep
 //! range and logs the blocks that do not read as the most common value.
+//!
+//! Checks that every read gives the same value (0x00000010 on hardware), and
+//! logs it.
 struct TestPgraphClassMmioReadSweep {
   static constexpr const char* Name() { return "PGRAPH Class MMIO Read Sweep"; }
   static constexpr const char* Source() { return __FILE__; }
@@ -41,7 +53,13 @@ struct TestPgraphClassMmioWriteSweep {
 };
 
 //! TestPgraphClassMmioWriteSweep with pbkit's channel switched to PIO mode
-//! (NV_PFIFO_MODE and CACHE1_PUSH1), in case the areas only respond then.
+//! (pusher stopped, NV_PFIFO_MODE and CACHE1_PUSH1 changed and read back), in
+//! case the areas only respond then.
+//!
+//! Positive control: before and after the sweep, the same detection code
+//! writes SET_COLOR_CLEAR_VALUE to the channel's 3D subchannel in the USER area
+//! (0x800000), which reaches PGRAPH through CACHE1 on hardware. The test checks
+//! that both control writes are detected as hits that ran the method.
 struct TestPgraphClassMmioWriteSweepPio {
   static constexpr const char* Name() {
     return "PGRAPH Class MMIO Write Sweep (PIO Mode)";
