@@ -343,6 +343,18 @@ if (INCLUDE_HARD_REBOOT_REQUIRED_TESTS)
     )
 endif ()
 
+# pgraph_class_mmio_probe_test
+create_test_xiso(
+        pgraph_class_mmio_probe_test
+        "NV2A PGRAPH class MMIO probe"
+        investigatory_tests/pgraph_class_mmio_probe_main.cpp
+        investigatory_tests/test_pgraph_class_mmio_probe.cpp
+        investigatory_tests/test_pgraph_class_mmio_probe.h
+        pfifo_tests/pfifo_test_common.cpp
+        pfifo_tests/pfifo_test_common.h
+        test_suite.h
+)
+
 # pfifo_cache1_test
 create_test_xiso(
         pfifo_cache1_test
