@@ -122,6 +122,7 @@ bool TestPgraphTexturePaletteAlignment::Test() {
   };
 
   for (const auto& c : kCases) {
+    TEST_INFO("%s: starting.", c.label);
     PgraphRun r;
     const uint32_t data = c.data | 1;  // context DMA A
     RunPgraphBatch(
@@ -167,6 +168,7 @@ bool TestPgraphSurfacePitchAlignment::Test() {
   };
 
   for (const auto& c : kCases) {
+    TEST_INFO("%s: starting.", c.label);
     PgraphRun r;
     const uint32_t pitch =
         SET_MASK(NV097_SET_SURFACE_PITCH_COLOR, c.color_pitch) |
@@ -211,6 +213,7 @@ bool TestPgraphTextureControl1Pitch::Test() {
   };
 
   for (const auto& c : kCases) {
+    TEST_INFO("%s: starting.", c.label);
     PgraphRun r;
     const uint32_t format = TextureFormat(c.format);
     const uint32_t control1 = c.pitch << 16;
@@ -263,6 +266,7 @@ bool TestPgraphWriteNothingDraw::Test() {
   const uint32_t saved_debug7 = VIDEOREG(kPgraphDebug7);
   bool ok = true;
   for (const auto& c : kCases) {
+    TEST_INFO("%s: starting.", c.label);
     auto& state = DrawState();
     state.PrepareDraw(0xFF000000);
     VIDEOREG(kPgraphDebug7) = saved_debug7 | kDebug7SurfaceWriteCheck;
@@ -357,6 +361,7 @@ bool TestPgraphDrawArraysStartLimit::Test() {
 
   bool ok = true;
   for (const auto& c : kCases) {
+    TEST_INFO("%s: starting.", c.label);
     auto& state = DrawState();
     state.PrepareDraw(0xFF000000);
     PgraphRun r;

@@ -6,8 +6,9 @@
 //! These are measurements: each case runs with the PGRAPH error interrupt
 //! masked (pgraph_error_common.h), records whether NV_PGRAPH_INTR raised
 //! ERROR, with NSOURCE and the trapped method and data, clears it and logs
-//! what each candidate behaviour predicts next to the measured values. No
-//! outcome is asserted beyond PFIFO draining afterwards.
+//! what each candidate behaviour predicts next to the measured values. Only
+//! the controls and the drain afterwards are asserted. Each case is announced
+//! in the log first, so that a hang can be traced to it.
 
 //! SET_TEXTURE_PALETTE with offsets aligned to 64 bytes only.
 //!
@@ -30,7 +31,8 @@ struct TestPgraphTexturePaletteAlignment {
 //! on a linear and on a swizzled surface (where the pitch is unused).
 //!
 //! Candidates: a DATA_ERROR at 0x020C (or at SET_SURFACE_FORMAT for the
-//! swizzled cases), or no error.
+//! swizzled cases), or no error. No draw is issued, so a check made only at
+//! draw time is not covered.
 //!
 //! Validates that:
 //! 1. PFIFO drains after every case.
@@ -67,10 +69,11 @@ struct TestPgraphTextureControl1Pitch {
 //! XODK reports a colour and zeta limit error for such draws. Candidates per
 //! case: NSOURCE LIMIT_COLOR (0x10), LIMIT_ZETA (0x20), both, or none; the
 //! trapped method tells where it is raised (SET_BEGIN_END 0x17FC, a vertex
-//! method, or the END).
+//! method, or the END). A pixel inside the triangle is read back.
 //!
 //! Validates that:
 //! 1. PFIFO drains after every case.
+//! 2. The colour-writing control draws its triangle.
 struct TestPgraphWriteNothingDraw {
   static constexpr const char* Name() { return "PGRAPH Write Nothing Draw"; }
   static constexpr const char* Source() { return __FILE__; }
@@ -88,6 +91,7 @@ struct TestPgraphWriteNothingDraw {
 //!
 //! Validates that:
 //! 1. PFIFO drains after every case.
+//! 2. Start 0 draws only box A, and start 0xFFFD only box C.
 struct TestPgraphDrawArraysStartLimit {
   static constexpr const char* Name() {
     return "PGRAPH Draw Arrays Start Limit";
