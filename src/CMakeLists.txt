@@ -61,6 +61,8 @@ generate_nv2a_vshinc_files(
         vsh_tests/vsh_compute_exc_paths_const.vsh
         vsh_tests/vsh_compute_exc_fog_chain_const.vsh
         vsh_tests/vsh_compute_exc_fog_chain_attr.vsh
+        investigatory_tests/vertex_attr_cache_point.vsh
+        investigatory_tests/vertex_attr_cache_word.vsh
 )
 
 # ---------------------------------------------------------------------------
@@ -300,6 +302,16 @@ create_test_xiso(
         investigatory_tests/test_pgraph_flip_stall.h
         pfifo_tests/pfifo_test_common.cpp
         pfifo_tests/pfifo_test_common.h
+        test_suite.h
+)
+
+# vertex_attr_cache_test
+create_test_xiso(
+        vertex_attr_cache_test
+        "NV2A vertex attribute cache test"
+        investigatory_tests/vertex_attr_cache_main.cpp
+        investigatory_tests/test_vertex_attr_cache.cpp
+        investigatory_tests/test_vertex_attr_cache.h
         test_suite.h
 )
 
