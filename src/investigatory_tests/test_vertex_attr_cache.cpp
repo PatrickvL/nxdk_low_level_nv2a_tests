@@ -66,6 +66,9 @@ constexpr uint32_t kLevelTolerance = 2;
 constexpr uint32_t kConstCell = 96;
 
 constexpr uint32_t kMaxReportedFailures = 16;
+//! The transformed vertex size test draws up to 4 + this many distinct
+//! vertices between the load and the probe.
+constexpr uint32_t kTransformedMaxExtra = 60;
 
 //! The conflicting lines issue 27 lists for address 0.
 constexpr uint32_t kIssueConflicts[] = {0x7E0,  0xBC0,  0xFA0,  0x1380,
@@ -495,6 +498,15 @@ const char* ExpectName(Expect expect) {
   }
 }
 
+//! Adds the outcome and pixel of one run to a trial's log fields.
+void AddRunFields(LogFields& fields, size_t run, const Result& result) {
+  char key[16];
+  snprintf(key, sizeof(key), "run%u", static_cast<unsigned>(run));
+  fields.Add(key, OutcomeName(result.outcome));
+  snprintf(key, sizeof(key), "pixel%u", static_cast<unsigned>(run));
+  fields.Add(key, Hex32(result.pixel));
+}
+
 bool Matches(Expect expect, Outcome outcome) {
   return (expect == Expect::kHit && outcome == Outcome::kHit) ||
          (expect == Expect::kMiss && outcome == Outcome::kMiss);
@@ -540,11 +552,7 @@ bool Report(const std::vector<Expect>& expected,
     LogFields fields = describe(i, label);
     fields.Add("expected", ExpectName(expected[i]));
     for (size_t run = 0; run < runs.size(); ++run) {
-      char key[16];
-      snprintf(key, sizeof(key), "run%u", static_cast<unsigned>(run));
-      fields.Add(key, OutcomeName(runs[run][i].outcome));
-      snprintf(key, sizeof(key), "pixel%u", static_cast<unsigned>(run));
-      fields.Add(key, Hex32(runs[run][i].pixel));
+      AddRunFields(fields, run, runs[run][i]);
     }
     fields.Add("runs_differ", differ);
 
@@ -567,17 +575,17 @@ bool Report(const std::vector<Expect>& expected,
   const auto fields =
       TestFields("trials", static_cast<uint32_t>(expected.size()), "runs",
                  kRuns, "failures", failures, "differences", differences);
-  if (asserted && differences) {
-    ++failures;
-  }
-  if (failures) {
+  // A difference between runs fails a test with asserted trials, but is not a
+  // failed trial of its own.
+  const bool failed = failures || (asserted && differences);
+  if (failed) {
     TEST_FAIL_EX(fields, "%u of %u trials failed, %u differ between runs",
                  failures, static_cast<uint32_t>(expected.size()), differences);
   } else {
     TEST_PASS_EX(fields, "%u trials, %u differ between runs",
                  static_cast<uint32_t>(expected.size()), differences);
   }
-  return !failures;
+  return !failed;
 }
 
 //! A point layout trial: load `lines` (through index 2k), probe `target`
@@ -912,7 +920,10 @@ bool TestVertexAttrCacheReplacement::Test() {
   }
 
   const auto runs = RunTrials(Layout::kWord, trials);
-  const std::vector<Expect> expected(trials.size(), Expect::kNone);
+  // Hardware (abaire, two runs at 165ecba): X is evicted without the touch;
+  // with it only E1 is.
+  const std::vector<Expect> expected = {
+      Expect::kMiss, Expect::kHit, Expect::kMiss, Expect::kHit, Expect::kHit};
   const bool pass = Report(
       expected, runs,
       [&](size_t i, std::string& label) {
@@ -945,6 +956,69 @@ bool TestVertexAttrCacheReplacement::Test() {
   return pass;
 }
 
+bool TestVertexAttrCacheLruVsBitPlru::Test() {
+  if (!InitAndLogBuffer()) {
+    return false;
+  }
+
+  constexpr uint32_t kTarget = 0x18000;
+  constexpr uint32_t kProbeWord = 7;
+  const auto e = SameSetLines(kTarget, kWays);
+  const uint32_t lines[] = {kTarget, e[0], e[1], e[2], e[3]};
+  static const char* const kNames[] = {"X", "E1", "E2", "E3", "E4"};
+
+  // Load X, E1, E2, E3; touch E2, X, E1 through words not loaded before; load
+  // E4.
+  std::vector<uint32_t> loads;
+  for (uint32_t i = 0; i < kWays; ++i) {
+    loads.push_back(IndexOf(Layout::kWord, lines[i]));
+  }
+  for (uint32_t i : {2u, 0u, 1u}) {
+    loads.push_back(IndexOf(Layout::kWord, lines[i], 1));
+  }
+  loads.push_back(IndexOf(Layout::kWord, lines[4]));
+
+  std::vector<Trial> trials;
+  for (uint32_t i = 0; i < kWays; ++i) {
+    trials.push_back({loads, IndexOf(Layout::kWord, lines[i], kProbeWord),
+                      false, lines[i], lines[i] + kLineSize});
+  }
+
+  const auto runs = RunTrials(Layout::kWord, trials);
+  const std::vector<Expect> expected(trials.size(), Expect::kNone);
+  const bool pass = Report(
+      expected, runs,
+      [&](size_t i, std::string& label) {
+        label = std::string("touch E2, X, E1, probe ") + kNames[i];
+        LogFields fields = LineFields("probe_line", trials[i].window_begin);
+        for (uint32_t k = 0; k < 5; ++k) {
+          fields.Add(kNames[k], Hex32(g_phys + lines[k]));
+        }
+        return fields;
+      },
+      true);
+
+  for (size_t run = 0; run < runs.size(); ++run) {
+    std::string evicted;
+    for (uint32_t i = 0; i < kWays; ++i) {
+      if (runs[run][i].outcome == Outcome::kMiss) {
+        evicted += evicted.empty() ? "" : ",";
+        evicted += kNames[i];
+      }
+    }
+    // Tree pseudo-LRU also evicts E3 here, and FIFO X, but the Replacement
+    // Policy test rules both out.
+    const char* policy = evicted == "E3"  ? "LRU"
+                         : evicted == "X" ? "bit-PLRU (lowest unset way)"
+                                          : "unexpected";
+    TEST_INFO_EX(TestFields("run", static_cast<uint32_t>(run), "evicted",
+                            evicted, "policy", policy),
+                 "run %u: evicted {%s}: %s", static_cast<unsigned>(run),
+                 evicted.c_str(), policy);
+  }
+  return pass;
+}
+
 bool TestVertexAttrCacheTransformed::Test() {
   if (!InitAndLogBuffer()) {
     return false;
@@ -967,33 +1041,176 @@ bool TestVertexAttrCacheTransformed::Test() {
       "evicted X, probe the loaded word (empty = transformed vertex reused)",
       "evicted X, probe another word (control, expected miss)",
   };
+  // Hardware (abaire, two runs at 165ecba): the loaded word gives an empty
+  // cell, the control a miss.
+  static constexpr Outcome kExpected[] = {Outcome::kEmpty, Outcome::kMiss};
 
   const auto runs = RunTrials(Layout::kWord, trials);
   bool pass = true;
   for (size_t i = 0; i < trials.size(); ++i) {
     LogFields fields = LineFields("x", kTarget);
     fields.Add("probe_word", trials[i].probe - IndexOf(Layout::kWord, kTarget));
-    bool differ = false;
+    fields.Add("expected", OutcomeName(kExpected[i]));
+    bool ok = true;
     for (size_t run = 0; run < runs.size(); ++run) {
-      char key[16];
-      snprintf(key, sizeof(key), "run%u", static_cast<unsigned>(run));
-      fields.Add(key, OutcomeName(runs[run][i].outcome));
-      snprintf(key, sizeof(key), "pixel%u", static_cast<unsigned>(run));
-      fields.Add(key, Hex32(runs[run][i].pixel));
-      differ |= runs[run][i].outcome != runs[0][i].outcome;
-      // The probed word was rewritten from kLoaded or kOld, so any old value
-      // or other colour is an error; the control must draw.
-      const Outcome outcome = runs[run][i].outcome;
-      pass &=
-          outcome == Outcome::kMiss || (i == 0 && outcome == Outcome::kEmpty);
+      AddRunFields(fields, run, runs[run][i]);
+      ok &= runs[run][i].outcome == kExpected[i];
     }
-    TEST_INFO_EX(fields, "%s: %s / %s%s", kLabels[i],
-                 OutcomeName(runs[0][i].outcome),
-                 OutcomeName(runs[kRuns - 1][i].outcome),
-                 differ ? " (runs differ)" : "");
+    if (ok) {
+      TEST_PASS_EX(fields, "%s: %s", kLabels[i], OutcomeName(kExpected[i]));
+    } else {
+      TEST_FAIL_EX(fields, "%s: %s / %s, expected %s", kLabels[i],
+                   OutcomeName(runs[0][i].outcome),
+                   OutcomeName(runs[kRuns - 1][i].outcome),
+                   OutcomeName(kExpected[i]));
+    }
+    pass &= ok;
+  }
+  return pass;
+}
+
+namespace {
+
+//! The X line and the four lines of its set that evict it from the attribute
+//! cache, as word layout indices, for the transformed vertex tests.
+constexpr uint32_t kTransformedTarget = 0x30000;
+
+std::vector<uint32_t> EvictingLoads(uint32_t target) {
+  std::vector<uint32_t> loads = {IndexOf(Layout::kWord, target)};
+  for (uint32_t line : SameSetLines(target, kWays)) {
+    loads.push_back(IndexOf(Layout::kWord, line));
+  }
+  return loads;
+}
+
+//! Logs one measured trial of the transformed vertex tests: empty means the
+//! stale transformed vertex was reused, miss that X was fetched again.
+void LogTransformedTrial(const char* label, LogFields fields,
+                         const std::vector<Results>& runs, size_t i) {
+  bool differ = false;
+  for (size_t run = 0; run < runs.size(); ++run) {
+    AddRunFields(fields, run, runs[run][i]);
+    differ |= runs[run][i].outcome != runs[0][i].outcome;
+  }
+  fields.Add("runs_differ", differ);
+  TEST_INFO_EX(fields, "%s: %s / %s%s", label, OutcomeName(runs[0][i].outcome),
+               OutcomeName(runs[kRuns - 1][i].outcome),
+               differ ? " (runs differ)" : "");
+}
+
+//! True if every run of trial `i` gave an empty cell or a miss.
+bool EmptyOrMiss(const std::vector<Results>& runs, size_t i) {
+  for (const auto& results : runs) {
+    if (results[i].outcome != Outcome::kEmpty &&
+        results[i].outcome != Outcome::kMiss) {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+bool TestVertexAttrCacheTransformedSize::Test() {
+  if (!InitAndLogBuffer()) {
+    return false;
+  }
+
+  // Extra vertices: the other words of the four evicting lines (already in the
+  // attribute cache, so X stays evicted), then words of lines of other sets.
+  const std::vector<uint32_t> evicting = EvictingLoads(kTransformedTarget);
+  std::vector<uint32_t> extra;
+  for (size_t line = 1; line < evicting.size(); ++line) {
+    for (uint32_t word = 1; word < kLineSize / kWordStride; ++word) {
+      extra.push_back(evicting[line] + word);
+    }
+  }
+  const uint32_t target_set = SetOf(kTransformedTarget);
+  for (uint32_t line = kTransformedTarget + kLineSize;
+       extra.size() < kTransformedMaxExtra; line += kLineSize) {
+    if (SetOf(line) == target_set) {
+      continue;
+    }
+    for (uint32_t word = 0;
+         word < kLineSize / kWordStride && extra.size() < kTransformedMaxExtra;
+         ++word) {
+      extra.push_back(IndexOf(Layout::kWord, line, word));
+    }
+  }
+
+  std::vector<Trial> trials;
+  for (uint32_t k = 0; k <= kTransformedMaxExtra; ++k) {
+    std::vector<uint32_t> loads = evicting;
+    loads.insert(loads.end(), extra.begin(), extra.begin() + k);
+    trials.push_back({loads, evicting[0], false, kTransformedTarget,
+                      kTransformedTarget + kLineSize});
+  }
+
+  const auto runs = RunTrials(Layout::kWord, trials);
+  bool pass = true;
+  // The largest distance at which the stale vertex was still reused, and the
+  // smallest at which X was fetched again, per run.
+  for (size_t run = 0; run < runs.size(); ++run) {
+    int last_empty = -1;
+    int first_miss = -1;
+    for (size_t i = 0; i < trials.size(); ++i) {
+      const auto distance = static_cast<int>(trials[i].loads.size() - 1);
+      if (runs[run][i].outcome == Outcome::kEmpty) {
+        last_empty = distance;
+      } else if (runs[run][i].outcome == Outcome::kMiss && first_miss < 0) {
+        first_miss = distance;
+      }
+    }
+    TEST_INFO_EX(
+        TestFields("run", static_cast<uint32_t>(run), "last_reused_distance",
+                   last_empty, "first_refetched_distance", first_miss),
+        "run %u: stale vertex last reused with %d distinct vertices "
+        "drawn in between, first fetched again with %d",
+        static_cast<unsigned>(run), last_empty, first_miss);
+  }
+  for (size_t i = 0; i < trials.size(); ++i) {
+    const auto distance = static_cast<uint32_t>(trials[i].loads.size() - 1);
+    char label[64];
+    snprintf(label, sizeof(label), "%u distinct vertices in between", distance);
+    LogFields fields = LineFields("x", kTransformedTarget);
+    fields.Add("distance", distance);
+    LogTransformedTrial(label, std::move(fields), runs, i);
+    pass &= EmptyOrMiss(runs, i);
   }
   if (!pass) {
-    TEST_FAIL("A probe drew an unexpected value or the control drew nothing");
+    TEST_FAIL("A probe drew the old value or another colour");
+  }
+  return pass;
+}
+
+bool TestVertexAttrCacheTransformedBreak::Test() {
+  if (!InitAndLogBuffer()) {
+    return false;
+  }
+
+  const std::vector<uint32_t> loads = EvictingLoads(kTransformedTarget);
+  const std::vector<Trial> trials = {
+      {loads, loads[0], false, kTransformedTarget,
+       kTransformedTarget + kLineSize},
+      {loads, loads[0], true, kTransformedTarget,
+       kTransformedTarget + kLineSize},
+  };
+  static const char* const kLabels[] = {
+      "no break before the probe (reference, empty on hardware)",
+      "BREAK_VERTEX_BUFFER_CACHE before the probe (miss = it clears the "
+      "transformed vertices)",
+  };
+
+  const auto runs = RunTrials(Layout::kWord, trials);
+  bool pass = true;
+  for (size_t i = 0; i < trials.size(); ++i) {
+    LogFields fields = LineFields("x", kTransformedTarget);
+    fields.Add("break_before_probe", trials[i].break_before_probe);
+    LogTransformedTrial(kLabels[i], std::move(fields), runs, i);
+    pass &= EmptyOrMiss(runs, i);
+  }
+  if (!pass) {
+    TEST_FAIL("A probe drew the old value or another colour");
   }
   return pass;
 }

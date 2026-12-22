@@ -16,6 +16,11 @@
 //! runs twice; a difference between the runs means random replacement or a
 //! race.
 //!
+//! The controls, line size, associativity, set index, replacement policy and
+//! transformed vertex tests check results confirmed on hardware (abaire, two
+//! runs at 165ecba). The LRU vs bit-PLRU test and the two transformed vertex
+//! follow-ups are measured only.
+//!
 //! The vertex buffer is 1 MiB of contiguous memory aligned to 1 MiB. The set
 //! index model is the one in the issue, taken over the physical address:
 //! (addr[9:5] + addr[14:10] + addr[19:15]) mod 32, 4 ways of 32 byte lines.
@@ -69,11 +74,13 @@ struct TestVertexAttrCacheSetIndex {
   static bool Test();
 };
 
-//! Experiment 5, replacement policy (measured, not asserted). Load X, E1, E2,
-//! E3 of one set, touch X, load E4, and probe one of X, E1, E2, E3 per trial.
-//! X evicted: FIFO; E1: LRU; E2: tree pseudo-LRU; a difference between the
-//! runs: random. Word layout, so the touch and the probe use indices of X that
-//! were never drawn before.
+//! Experiment 5, replacement policy. Load X, E1, E2, E3 of one set, touch X,
+//! load E4, and probe one of X, E1, E2, E3 per trial. X evicted: FIFO; E1: LRU;
+//! E2: tree pseudo-LRU; a difference between the runs: random. Word layout, so
+//! the touch and the probe use indices of X that were never drawn before.
+//!
+//! Checks the hardware result (abaire, two runs at 165ecba): without the touch
+//! X is evicted; with it only E1 is.
 struct TestVertexAttrCacheReplacement {
   static constexpr const char* Name() {
     return "Vertex Attr Cache Replacement Policy";
@@ -82,15 +89,58 @@ struct TestVertexAttrCacheReplacement {
   static bool Test();
 };
 
-//! Experiment 7, transformed vertex cache (measured, not asserted). Load X
-//! through word w, evict its line with four lines of its set, rewrite X and
-//! draw w again. The attribute cache must miss, so anything but the new value
-//! comes from a cache of transformed vertices (the stale vertex was loaded off
-//! screen, so it shows as an empty cell). The control probes another word of
-//! X, which must read the new value. Word layout.
+//! Tells true LRU from a "recently used" bit per way that picks the lowest
+//! unset way (bit-PLRU), which the Replacement Policy test cannot: load X, E1,
+//! E2, E3, touch E2, X, E1, load E4, and probe one of X, E1, E2, E3 per trial.
+//! LRU evicts E3; bit-PLRU evicts X. Measured, not asserted. Word layout.
+struct TestVertexAttrCacheLruVsBitPlru {
+  static constexpr const char* Name() {
+    return "Vertex Attr Cache LRU vs Bit-PLRU";
+  }
+  static constexpr const char* Source() { return __FILE__; }
+  static bool Test();
+};
+
+//! Experiment 7, transformed vertex cache. Load X through word w, evict its
+//! line with four lines of its set, rewrite X and draw w again. The attribute
+//! cache must miss, so anything but the new value comes from a cache of
+//! transformed vertices (the stale vertex was loaded off screen, so it shows
+//! as an empty cell). The control probes another word of X, which must read
+//! the new value. Word layout.
+//!
+//! Checks the hardware result (abaire, two runs at 165ecba): the loaded word
+//! gives an empty cell, the control a miss.
 struct TestVertexAttrCacheTransformed {
   static constexpr const char* Name() {
     return "Vertex Attr Cache Transformed Vertices";
+  }
+  static constexpr const char* Source() { return __FILE__; }
+  static bool Test();
+};
+
+//! The size of the transformed vertex cache: TestVertexAttrCacheTransformed's
+//! probe of the loaded word, with 0 to 60 more distinct vertices drawn after
+//! the four evicting lines (their other words first, then words of lines of
+//! other sets, so X stays evicted from the attribute cache).
+//!
+//! Records per distance (distinct vertices drawn between the load and the
+//! probe): empty (stale vertex reused) or miss (X fetched again), and per run
+//! the largest distance still reused. Measured, not asserted.
+struct TestVertexAttrCacheTransformedSize {
+  static constexpr const char* Name() {
+    return "Vertex Attr Cache Transformed Vertex Count";
+  }
+  static constexpr const char* Source() { return __FILE__; }
+  static bool Test();
+};
+
+//! Whether NV097_BREAK_VERTEX_BUFFER_CACHE also clears the transformed
+//! vertices: TestVertexAttrCacheTransformed's probe of the loaded word, with
+//! and without a break right before the probe. Empty means the stale vertex
+//! survived the break. Measured, not asserted.
+struct TestVertexAttrCacheTransformedBreak {
+  static constexpr const char* Name() {
+    return "Vertex Attr Cache Transformed Vertices After Break";
   }
   static constexpr const char* Source() { return __FILE__; }
   static bool Test();

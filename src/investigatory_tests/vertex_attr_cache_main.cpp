@@ -17,7 +17,10 @@ static constexpr TestCase kTests[] = {
     TestCase::From<TestVertexAttrCacheAssociativity>(),
     TestCase::From<TestVertexAttrCacheSetIndex>(),
     TestCase::From<TestVertexAttrCacheReplacement>(),
+    TestCase::From<TestVertexAttrCacheLruVsBitPlru>(),
     TestCase::From<TestVertexAttrCacheTransformed>(),
+    TestCase::From<TestVertexAttrCacheTransformedSize>(),
+    TestCase::From<TestVertexAttrCacheTransformedBreak>(),
 };
 
 int main() {
