@@ -317,6 +317,20 @@ create_test_xiso(
         test_suite.h
 )
 
+# pgraph_write_nothing_test: hangs PGRAPH on hardware, so it runs on its own.
+create_test_xiso(
+        pgraph_write_nothing_test
+        "NV2A PGRAPH write nothing test"
+        investigatory_tests/pgraph_write_nothing_main.cpp
+        investigatory_tests/pgraph_error_common.cpp
+        investigatory_tests/pgraph_error_common.h
+        investigatory_tests/test_pgraph_write_nothing.cpp
+        investigatory_tests/test_pgraph_write_nothing.h
+        pfifo_tests/pfifo_test_common.cpp
+        pfifo_tests/pfifo_test_common.h
+        test_suite.h
+)
+
 # pfifo_cache1_test
 create_test_xiso(
         pfifo_cache1_test

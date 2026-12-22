@@ -6,9 +6,12 @@
 //! These are measurements: each case runs with the PGRAPH error interrupt
 //! masked (pgraph_error_common.h), records whether NV_PGRAPH_INTR raised
 //! ERROR, with NSOURCE and the trapped method and data, clears it and logs
-//! what each candidate behaviour predicts next to the measured values. Only
-//! the controls and the drain afterwards are asserted. Each case is announced
-//! in the log first, so that a hang can be traced to it.
+//! what each candidate behaviour predicts next to the measured values. The
+//! results measured on an Xbox are asserted. Each case is announced in the log
+//! first, so that a hang can be traced to it.
+//!
+//! The draw that writes nothing hangs PGRAPH, so it has its own suite
+//! (test_pgraph_write_nothing.h); nothing here runs after it.
 
 //! SET_TEXTURE_PALETTE with offsets aligned to 64 bytes only.
 //!
@@ -19,6 +22,10 @@
 //!
 //! Validates that:
 //! 1. PFIFO drains after every case.
+//! 2. Offsets aligned to 64, 128 or 256 bytes are taken as written, with no
+//!    error.
+//! 3. Setting the reserved bits 5:4 raises DATA_ERROR at 0x1B20, and
+//!    TEXPALETTE0 keeps its previous value.
 struct TestPgraphTexturePaletteAlignment {
   static constexpr const char* Name() {
     return "PGRAPH Texture Palette Alignment";
@@ -36,6 +43,8 @@ struct TestPgraphTexturePaletteAlignment {
 //!
 //! Validates that:
 //! 1. PFIFO drains after every case.
+//! 2. Every pitch that is not a multiple of 64, colour or zeta, linear or
+//!    swizzled, raises DATA_ERROR at 0x020C; the 64-aligned controls do not.
 struct TestPgraphSurfacePitchAlignment {
   static constexpr const char* Name() {
     return "PGRAPH Surface Pitch Alignment";
@@ -54,28 +63,11 @@ struct TestPgraphSurfacePitchAlignment {
 //!
 //! Validates that:
 //! 1. PFIFO drains after every case.
+//! 2. No case raises an error (contrary to XODK).
 struct TestPgraphTextureControl1Pitch {
   static constexpr const char* Name() {
     return "PGRAPH Texture Control1 Pitch";
   }
-  static constexpr const char* Source() { return __FILE__; }
-  static bool Test();
-};
-
-//! A draw that writes nothing: colour mask 0, depth and stencil tests off,
-//! with NV_PGRAPH_DEBUG_7 bit 11 set. Also depth test on with depth writes
-//! off, and stencil test on with every stencil write off.
-//!
-//! XODK reports a colour and zeta limit error for such draws. Candidates per
-//! case: NSOURCE LIMIT_COLOR (0x10), LIMIT_ZETA (0x20), both, or none; the
-//! trapped method tells where it is raised (SET_BEGIN_END 0x17FC, a vertex
-//! method, or the END). A pixel inside the triangle is read back.
-//!
-//! Validates that:
-//! 1. PFIFO drains after every case.
-//! 2. The colour-writing control draws its triangle.
-struct TestPgraphWriteNothingDraw {
-  static constexpr const char* Name() { return "PGRAPH Write Nothing Draw"; }
   static constexpr const char* Source() { return __FILE__; }
   static bool Test();
 };
@@ -91,7 +83,9 @@ struct TestPgraphWriteNothingDraw {
 //!
 //! Validates that:
 //! 1. PFIFO drains after every case.
-//! 2. Start 0 draws only box A, and start 0xFFFD only box C.
+//! 2. Start 0 draws only box A, and start 0xFFFD only box C, without an error.
+//! 3. Start 0x10000 raises DATA_ERROR at 0x1810 with the DRAW_ARRAYS word as
+//!    the trapped data, and draws nothing.
 struct TestPgraphDrawArraysStartLimit {
   static constexpr const char* Name() {
     return "PGRAPH Draw Arrays Start Limit";

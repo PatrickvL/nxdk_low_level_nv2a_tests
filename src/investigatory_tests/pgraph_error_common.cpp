@@ -4,10 +4,16 @@
 #include <windows.h>
 
 #include <iterator>
+#include <memory>
 
+#include "nv2astate.h"
 #include "pfifo_tests/pfifo_test_common.h"
 #include "pushbuffer.h"
+#include "shaders/passthrough_vertex_shader.h"
 #include "test_log.h"
+#include "test_util.h"
+
+using namespace PBKitPlusPlus;
 
 namespace {
 
@@ -15,6 +21,10 @@ constexpr DWORD kRunTimeoutMs = 200;
 constexpr DWORD kDrainTimeoutMs = 1000;
 //! Gives up on a batch that keeps raising errors.
 constexpr uint32_t kMaxErrors = 256;
+constexpr uint32_t kLinearPitch = kFramebufferWidth * 4;
+
+NV2AState* g_state;
+std::shared_ptr<PassthroughVertexShader> g_passthrough;
 
 bool IsIdle() {
   return VIDEOREG(NV_PFIFO_CACHE1_DMA_GET) ==
@@ -135,4 +145,104 @@ bool CheckPgraphRecovered(const char* label, const PgraphRun& r) {
     TEST_FAIL("%s: PFIFO and PGRAPH did not go idle after the batch.", label);
   }
   return r.recovered;
+}
+
+bool CheckPgraphError(const char* label, const PgraphRun& r, uint32_t nsource,
+                      uint32_t method) {
+  if (!r.raised) {
+    TEST_FAIL("%s: expected NSOURCE %08X at %04X; measured no error.", label,
+              nsource, method);
+    return false;
+  }
+  if (r.nsource != nsource || TrappedMethod(r) != method) {
+    TEST_FAIL(
+        "%s: expected NSOURCE %08X at %04X; measured NSOURCE %08X at "
+        "%04X.",
+        label, nsource, method, r.nsource, TrappedMethod(r));
+    return false;
+  }
+  return true;
+}
+
+bool CheckNoPgraphError(const char* label, const PgraphRun& r) {
+  if (r.raised) {
+    TEST_FAIL("%s: expected no error; measured NSOURCE %08X at %04X.", label,
+              r.nsource, TrappedMethod(r));
+    return false;
+  }
+  return true;
+}
+
+bool TryPgraphStateReset() {
+  VIDEOREG(NV_PGRAPH_DEBUG_0) = NV_PGRAPH_DEBUG_0_IDX_STATE_RESET |
+                                NV_PGRAPH_DEBUG_0_VTX_STATE_RESET |
+                                NV_PGRAPH_DEBUG_0_CAS_STATE_RESET;
+  (void)VIDEOREG(NV_PGRAPH_DEBUG_0);
+  VIDEOREG(NV_PGRAPH_DEBUG_0) = NV_PGRAPH_DEBUG_0_NO_RESET;
+  (void)VIDEOREG(NV_PGRAPH_DEBUG_0);
+  ClearError();
+  return WaitForErrorOrIdle(kDrainTimeoutMs) == WaitResult::kIdle;
+}
+
+void ParkWithStalledGpu() {
+  while (true) {
+    Sleep(1000);
+  }
+}
+
+NV2AState& PgraphErrorDrawState() {
+  if (!g_state) {
+    g_state = new NV2AState(kFramebufferWidth, kFramebufferHeight, 64, 64, 1);
+    g_passthrough = std::make_shared<PassthroughVertexShader>();
+  }
+  auto& state = *g_state;
+  state.SetSurfaceFormat(NV2AState::SCF_A8R8G8B8, NV2AState::SZF_Z24S8,
+                         kFramebufferWidth, kFramebufferHeight);
+  Pushbuffer::Begin();
+  Pushbuffer::Push(NV097_SET_SURFACE_PITCH,
+                   SET_MASK(NV097_SET_SURFACE_PITCH_COLOR, kLinearPitch) |
+                       SET_MASK(NV097_SET_SURFACE_PITCH_ZETA, kLinearPitch));
+  Pushbuffer::Push(NV097_SET_SURFACE_CLIP_HORIZONTAL, kFramebufferWidth << 16);
+  Pushbuffer::Push(NV097_SET_SURFACE_CLIP_VERTICAL, kFramebufferHeight << 16);
+  Pushbuffer::Push(NV097_SET_LIGHTING_ENABLE, false);
+  Pushbuffer::Push(NV097_SET_CULL_FACE_ENABLE, false);
+  Pushbuffer::Push(NV097_SET_COLOR_MASK,
+                   NV097_SET_COLOR_MASK_BLUE_WRITE_ENABLE |
+                       NV097_SET_COLOR_MASK_GREEN_WRITE_ENABLE |
+                       NV097_SET_COLOR_MASK_RED_WRITE_ENABLE |
+                       NV097_SET_COLOR_MASK_ALPHA_WRITE_ENABLE);
+  Pushbuffer::Push(NV097_SET_DEPTH_TEST_ENABLE, false);
+  Pushbuffer::Push(NV097_SET_DEPTH_MASK, true);
+  Pushbuffer::Push(NV097_SET_STENCIL_TEST_ENABLE, false);
+  Pushbuffer::Push(NV097_SET_STENCIL_MASK, 0xFF);
+  Pushbuffer::End();
+  NV2AState::SetWindowClipExclusive(false);
+  NV2AState::SetWindowClip(kFramebufferWidth, kFramebufferHeight);
+  state.SetBlend(false);
+  state.DisableTextureStages();
+  state.SetupTextureStages();
+  state.ClearInputColorCombiners();
+  state.ClearInputAlphaCombiners();
+  state.ClearOutputColorCombiners();
+  state.ClearOutputAlphaCombiners();
+  state.SetCombinerControl(1);
+  state.SetFinalCombiner0Just(NV2AState::SRC_DIFFUSE);
+  state.SetFinalCombiner1Just(NV2AState::SRC_ZERO, true, true);
+  state.SetVertexShaderProgram(g_passthrough);
+  return state;
+}
+
+uint32_t ReadBackPixel(uint32_t x, uint32_t y) {
+  NV2AState::PBKitBusyWait();
+  const auto* fb = reinterpret_cast<const uint8_t*>(pb_back_buffer());
+  return reinterpret_cast<const uint32_t*>(fb + y * pb_back_buffer_pitch())[x] &
+         0x00FFFFFF;
+}
+
+void RestorePbkitTarget() {
+  if (g_state) {
+    g_state->SetVertexShaderProgram(nullptr);
+  }
+  pb_target_back_buffer();
+  PBKitPlusPlus::Pushbuffer::Flush();
 }

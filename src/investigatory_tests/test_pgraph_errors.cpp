@@ -4,12 +4,10 @@
 #include <windows.h>
 
 #include <iterator>
-#include <memory>
 
 #include "investigatory_tests/pgraph_error_common.h"
 #include "nv2astate.h"
 #include "pushbuffer.h"
-#include "shaders/passthrough_vertex_shader.h"
 #include "test_log.h"
 #include "test_util.h"
 
@@ -24,9 +22,6 @@ constexpr uint32_t kPaletteKeptBits = 0xFFFFFFCD;
 //! A RAM offset for the palette cases; nothing reads from it.
 constexpr uint32_t kPaletteBase = 0x00200000;
 
-constexpr uint32_t kNsourceLimitColor = 0x00000010;
-constexpr uint32_t kNsourceLimitZeta = 0x00000020;
-
 constexpr uint32_t kSurfaceFormatSwizzledA8R8G8B8Z24S8 = 0x06060228;
 constexpr uint32_t kLinearPitch = kFramebufferWidth * 4;
 
@@ -39,88 +34,26 @@ constexpr uint32_t kTexFormatLinearA8R8G8B8 = 0x12;
 constexpr uint32_t kTexFormatSwizzledA8R8G8B8 = 0x06;
 constexpr uint32_t kTexFormatDxt1 = 0x0C;
 
-constexpr uint32_t kWhite = 0x00FFFFFF;
-
-NV2AState* g_state;
-std::shared_ptr<PassthroughVertexShader> g_passthrough;
-
-//! A render state for the draw cases: an A8R8G8B8/Z24S8 640x480 target, the
-//! passthrough vertex shader and the vertex diffuse as the final colour.
-NV2AState& DrawState() {
-  if (!g_state) {
-    g_state = new NV2AState(kFramebufferWidth, kFramebufferHeight, 64, 64, 1);
-    g_passthrough = std::make_shared<PassthroughVertexShader>();
-  }
-  auto& state = *g_state;
-  state.SetSurfaceFormat(NV2AState::SCF_A8R8G8B8, NV2AState::SZF_Z24S8,
-                         kFramebufferWidth, kFramebufferHeight);
-  Pushbuffer::Begin();
-  Pushbuffer::Push(NV097_SET_SURFACE_PITCH,
-                   SET_MASK(NV097_SET_SURFACE_PITCH_COLOR, kLinearPitch) |
-                       SET_MASK(NV097_SET_SURFACE_PITCH_ZETA, kLinearPitch));
-  Pushbuffer::Push(NV097_SET_SURFACE_CLIP_HORIZONTAL, kFramebufferWidth << 16);
-  Pushbuffer::Push(NV097_SET_SURFACE_CLIP_VERTICAL, kFramebufferHeight << 16);
-  Pushbuffer::Push(NV097_SET_LIGHTING_ENABLE, false);
-  Pushbuffer::Push(NV097_SET_CULL_FACE_ENABLE, false);
-  Pushbuffer::Push(NV097_SET_COLOR_MASK,
-                   NV097_SET_COLOR_MASK_BLUE_WRITE_ENABLE |
-                       NV097_SET_COLOR_MASK_GREEN_WRITE_ENABLE |
-                       NV097_SET_COLOR_MASK_RED_WRITE_ENABLE |
-                       NV097_SET_COLOR_MASK_ALPHA_WRITE_ENABLE);
-  Pushbuffer::Push(NV097_SET_DEPTH_TEST_ENABLE, false);
-  Pushbuffer::Push(NV097_SET_DEPTH_MASK, true);
-  Pushbuffer::Push(NV097_SET_STENCIL_TEST_ENABLE, false);
-  Pushbuffer::Push(NV097_SET_STENCIL_MASK, 0xFF);
-  Pushbuffer::End();
-  NV2AState::SetWindowClipExclusive(false);
-  NV2AState::SetWindowClip(kFramebufferWidth, kFramebufferHeight);
-  state.SetBlend(false);
-  state.DisableTextureStages();
-  state.SetupTextureStages();
-  state.ClearInputColorCombiners();
-  state.ClearInputAlphaCombiners();
-  state.ClearOutputColorCombiners();
-  state.ClearOutputAlphaCombiners();
-  state.SetCombinerControl(1);
-  state.SetFinalCombiner0Just(NV2AState::SRC_DIFFUSE);
-  state.SetFinalCombiner1Just(NV2AState::SRC_ZERO, true, true);
-  state.SetVertexShaderProgram(g_passthrough);
-  return state;
-}
-
-//! The back buffer pixel at (x, y), once PGRAPH is idle.
-uint32_t ReadPixel(uint32_t x, uint32_t y) {
-  NV2AState::PBKitBusyWait();
-  const auto* fb = reinterpret_cast<const uint8_t*>(pb_back_buffer());
-  return reinterpret_cast<const uint32_t*>(fb + y * pb_back_buffer_pitch())[x] &
-         0x00FFFFFF;
-}
-
-//! Puts pbkit's own surface setup back after a case changed it.
-void RestorePbkitTarget() {
-  if (g_state) {
-    g_state->SetVertexShaderProgram(nullptr);
-  }
-  pb_target_back_buffer();
-  PBKitPlusPlus::Pushbuffer::Flush();
-}
-
 }  // namespace
 
 bool TestPgraphTexturePaletteAlignment::Test() {
   struct Case {
     const char* label;
     uint32_t data;
+    bool error;  //!< Measured on hardware.
   };
   static constexpr Case kCases[] = {
-      {"1024-aligned, 256 entries", kPaletteBase},
-      {"64-aligned, 256 entries", kPaletteBase + 0x40},
-      {"128-aligned, 256 entries", kPaletteBase + 0x80},
-      {"256-aligned, 256 entries", kPaletteBase + 0x100},
-      {"64-aligned, 32 entries", kPaletteBase + 0x40 + (3 << 2)},
-      {"64-aligned, bits 5:4 set", kPaletteBase + 0x40 + 0x30},
+      {"1024-aligned, 256 entries", kPaletteBase, false},
+      {"64-aligned, 256 entries", kPaletteBase + 0x40, false},
+      {"128-aligned, 256 entries", kPaletteBase + 0x80, false},
+      {"256-aligned, 256 entries", kPaletteBase + 0x100, false},
+      {"64-aligned, 32 entries", kPaletteBase + 0x40 + (3 << 2), false},
+      {"64-aligned, bits 5:4 set", kPaletteBase + 0x40 + 0x30, true},
   };
 
+  bool ok = true;
+  // A rejected word leaves TEXPALETTE0 as the case before set it.
+  uint32_t expected = 0;
   for (const auto& c : kCases) {
     TEST_INFO("%s: starting.", c.label);
     PgraphRun r;
@@ -144,11 +77,23 @@ bool TestPgraphTexturePaletteAlignment::Test() {
     if (!CheckPgraphRecovered(c.label, r)) {
       return false;
     }
+    if (c.error) {
+      ok &= CheckPgraphError(c.label, r, kNsourceDataError,
+                             NV097_SET_TEXTURE_PALETTE);
+    } else {
+      ok &= CheckNoPgraphError(c.label, r);
+      expected = data & kPaletteKeptBits;
+    }
+    if (readback != expected) {
+      TEST_FAIL("%s: expected TEXPALETTE0 %08X, read %08X.", c.label, expected,
+                readback);
+      ok = false;
+    }
   }
   Pushbuffer::Begin();
   Pushbuffer::Push(NV097_SET_TEXTURE_PALETTE, 0);
   Pushbuffer::End();
-  return true;
+  return ok;
 }
 
 bool TestPgraphSurfacePitchAlignment::Test() {
@@ -167,6 +112,7 @@ bool TestPgraphSurfacePitchAlignment::Test() {
       {"swizzled, colour 16-aligned", true, kLinearPitch + 0x10, kLinearPitch},
   };
 
+  bool ok = true;
   for (const auto& c : kCases) {
     TEST_INFO("%s: starting.", c.label);
     PgraphRun r;
@@ -194,9 +140,17 @@ bool TestPgraphSurfacePitchAlignment::Test() {
     if (!CheckPgraphRecovered(c.label, r)) {
       return false;
     }
+    // Hardware rejects every pitch that is not a multiple of 64, swizzled or
+    // not.
+    if ((c.color_pitch | c.zeta_pitch) & 0x3F) {
+      ok &= CheckPgraphError(c.label, r, kNsourceDataError,
+                             NV097_SET_SURFACE_PITCH);
+    } else {
+      ok &= CheckNoPgraphError(c.label, r);
+    }
     RestorePbkitTarget();
   }
-  return true;
+  return ok;
 }
 
 bool TestPgraphTextureControl1Pitch::Test() {
@@ -212,6 +166,7 @@ bool TestPgraphTextureControl1Pitch::Test() {
       {"DXT1, pitch 80", kTexFormatDxt1, 0x50},
   };
 
+  bool ok = true;
   for (const auto& c : kCases) {
     TEST_INFO("%s: starting.", c.label);
     PgraphRun r;
@@ -234,86 +189,14 @@ bool TestPgraphTextureControl1Pitch::Test() {
     if (!CheckPgraphRecovered(c.label, r)) {
       return false;
     }
+    // Hardware takes pitch 80 for every format, at least without a draw.
+    ok &= CheckNoPgraphError(c.label, r);
   }
   Pushbuffer::Begin();
   Pushbuffer::Push(NV097_SET_TEXTURE_FORMAT,
                    TextureFormat(kTexFormatLinearA8R8G8B8));
   Pushbuffer::Push(NV097_SET_TEXTURE_CONTROL1, 0x40 << 16);
   Pushbuffer::End();
-  return true;
-}
-
-bool TestPgraphWriteNothingDraw::Test() {
-  struct Case {
-    const char* label;
-    uint32_t color_mask;
-    bool depth_test;
-    bool depth_mask;
-    bool stencil_test;
-  };
-  static constexpr uint32_t kAllChannels =
-      NV097_SET_COLOR_MASK_BLUE_WRITE_ENABLE |
-      NV097_SET_COLOR_MASK_GREEN_WRITE_ENABLE |
-      NV097_SET_COLOR_MASK_RED_WRITE_ENABLE |
-      NV097_SET_COLOR_MASK_ALPHA_WRITE_ENABLE;
-  static constexpr Case kCases[] = {
-      {"colour written (control)", kAllChannels, false, true, false},
-      {"nothing written", 0, false, true, false},
-      {"depth test on, depth writes off", 0, true, false, false},
-      {"stencil test on, stencil writes off", 0, false, true, true},
-  };
-
-  const uint32_t saved_debug7 = VIDEOREG(kPgraphDebug7);
-  bool ok = true;
-  for (const auto& c : kCases) {
-    TEST_INFO("%s: starting.", c.label);
-    auto& state = DrawState();
-    state.PrepareDraw(0xFF000000);
-    VIDEOREG(kPgraphDebug7) = saved_debug7 | kDebug7SurfaceWriteCheck;
-    PgraphRun r;
-    RunPgraphBatch(
-        [&state, &c] {
-          Pushbuffer::Begin();
-          Pushbuffer::Push(NV097_SET_COLOR_MASK, c.color_mask);
-          Pushbuffer::Push(NV097_SET_DEPTH_TEST_ENABLE, c.depth_test);
-          Pushbuffer::Push(NV097_SET_DEPTH_FUNC, 0x207);  // ALWAYS
-          Pushbuffer::Push(NV097_SET_DEPTH_MASK, c.depth_mask);
-          Pushbuffer::Push(NV097_SET_STENCIL_TEST_ENABLE, c.stencil_test);
-          Pushbuffer::Push(NV097_SET_STENCIL_MASK, 0);
-          Pushbuffer::End();
-          state.Begin(NV2AState::PRIMITIVE_TRIANGLES);
-          state.SetDiffuse(0xFFFFFFFF);
-          state.SetVertex(16.0f, 16.0f, 0.0f, 1.0f);
-          state.SetVertex(48.0f, 16.0f, 0.0f, 1.0f);
-          state.SetVertex(16.0f, 48.0f, 0.0f, 1.0f);
-          state.End();
-        },
-        &r);
-    LogPgraphRun(c.label, r);
-    if (!CheckPgraphRecovered(c.label, r)) {
-      return false;
-    }
-    VIDEOREG(kPgraphDebug7) = saved_debug7;
-    const uint32_t pixel = ReadPixel(24, 24);
-    const bool limit_color = r.raised && (r.nsource & kNsourceLimitColor);
-    const bool limit_zeta = r.raised && (r.nsource & kNsourceLimitZeta);
-    TEST_INFO_EX(
-        TestFields("case", c.label, "limit_color",
-                   static_cast<uint32_t>(limit_color), "limit_zeta",
-                   static_cast<uint32_t>(limit_zeta), "pixel", Hex32(pixel),
-                   "debug7", Hex32(saved_debug7 | kDebug7SurfaceWriteCheck)),
-        "%s: XODK predicts LIMIT_COLOR | LIMIT_ZETA, none predicts no error; "
-        "measured error %d, LIMIT_COLOR %d, LIMIT_ZETA %d, trapped at %04X "
-        "(BEGIN_END 17FC), pixel %06X.",
-        c.label, r.raised, limit_color, limit_zeta,
-        r.raised ? TrappedMethod(r) : 0, pixel);
-    if (c.color_mask && pixel != kWhite) {
-      TEST_FAIL("%s: the triangle was not drawn.", c.label);
-      ok = false;
-    }
-  }
-  DrawState();
-  RestorePbkitTarget();
   return ok;
 }
 
@@ -362,7 +245,7 @@ bool TestPgraphDrawArraysStartLimit::Test() {
   bool ok = true;
   for (const auto& c : kCases) {
     TEST_INFO("%s: starting.", c.label);
-    auto& state = DrawState();
+    auto& state = PgraphErrorDrawState();
     state.PrepareDraw(0xFF000000);
     PgraphRun r;
     const uint32_t start = c.start;
@@ -389,7 +272,7 @@ bool TestPgraphDrawArraysStartLimit::Test() {
     }
     uint32_t pixels[std::size(kBoxes)];
     for (uint32_t i = 0; i < std::size(kBoxes); ++i) {
-      pixels[i] = ReadPixel(static_cast<uint32_t>(kBoxes[i].left) + 8, 24);
+      pixels[i] = ReadBackPixel(static_cast<uint32_t>(kBoxes[i].left) + 8, 24);
     }
     TEST_INFO_EX(TestFields("case", c.label, "start", Hex32(c.start), "box_a",
                             Hex32(pixels[0]), "box_b", Hex32(pixels[1]),
@@ -404,10 +287,25 @@ bool TestPgraphDrawArraysStartLimit::Test() {
                  c.start == 0xFFFD ? "C" : "A", r.raised,
                  r.raised ? TrappedMethod(r) : 0, pixels[0], pixels[1],
                  pixels[2]);
-    if (c.start <= 0xFFFF &&
-        (pixels[0] != (c.start == 0 ? kWhite : 0) || pixels[1] != 0 ||
-         pixels[2] != (c.start == 0xFFFD ? kWhite : 0))) {
-      TEST_FAIL("%s: expected only its own box to be drawn.", c.label);
+    // Hardware rejects start 0x10000 with a DATA_ERROR and draws nothing.
+    if (c.start <= 0xFFFF) {
+      ok &= CheckNoPgraphError(c.label, r);
+    } else if (CheckPgraphError(c.label, r, kNsourceDataError,
+                                NV097_DRAW_ARRAYS)) {
+      const uint32_t word = (2u << 24) | c.start;
+      if (r.trapped_data != word) {
+        TEST_FAIL("%s: expected trapped data %08X, measured %08X.", c.label,
+                  word, r.trapped_data);
+        ok = false;
+      }
+    } else {
+      ok = false;
+    }
+    if (pixels[0] != (c.start == 0 ? kWhite : 0) || pixels[1] != 0 ||
+        pixels[2] != (c.start == 0xFFFD ? kWhite : 0)) {
+      TEST_FAIL("%s: expected %s.", c.label,
+                c.start <= 0xFFFF ? "only its own box to be drawn"
+                                  : "no box to be drawn");
       ok = false;
     }
   }

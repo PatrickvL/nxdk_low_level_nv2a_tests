@@ -15,7 +15,6 @@ static constexpr TestCase kTests[] = {
     TestCase::From<TestPgraphTexturePaletteAlignment>(),
     TestCase::From<TestPgraphSurfacePitchAlignment>(),
     TestCase::From<TestPgraphTextureControl1Pitch>(),
-    TestCase::From<TestPgraphWriteNothingDraw>(),
     TestCase::From<TestPgraphDrawArraysStartLimit>(),
 };
 

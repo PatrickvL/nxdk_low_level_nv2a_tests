@@ -3,6 +3,10 @@
 
 #include <cstdint>
 
+namespace PBKitPlusPlus {
+class NV2AState;
+}
+
 //! NV_PGRAPH_INTR_EN bit 20 (ERROR), which pbkit does not name.
 static constexpr uint32_t kPgraphIntrEnError = 0x00100000;
 //! NV_PGRAPH_SURFACE: the flip counters WRITE_3D (22:20), READ_3D (26:24) and
@@ -12,6 +16,13 @@ static constexpr uint32_t kPgraphSurface = 0x00400710;
 //! zeta raise an error (nxdk_pgraph_tests clears it around such draws).
 static constexpr uint32_t kPgraphDebug7 = 0x00400880;
 static constexpr uint32_t kDebug7SurfaceWriteCheck = 0x00000800;
+//! NV_PGRAPH_NSOURCE bits.
+static constexpr uint32_t kNsourceDataError = 0x00000002;
+static constexpr uint32_t kNsourceLimitColor = 0x00000010;
+static constexpr uint32_t kNsourceLimitZeta = 0x00000020;
+
+//! The colour the draw cases use, as ReadBackPixel() returns it.
+static constexpr uint32_t kWhite = 0x00FFFFFF;
 
 struct PgraphError {
   uint32_t nsource;
@@ -65,5 +76,35 @@ void LogPgraphRun(const char* label, const PgraphRun& r);
 //! Fails if PFIFO did not idle before the batch, or PFIFO and PGRAPH did not
 //! go idle after it.
 bool CheckPgraphRecovered(const char* label, const PgraphRun& r);
+
+//! Fails unless the run raised exactly one kind of error: NSOURCE `nsource`,
+//! trapped at `method`.
+bool CheckPgraphError(const char* label, const PgraphRun& r, uint32_t nsource,
+                      uint32_t method);
+
+//! Fails if the run raised an error.
+bool CheckNoPgraphError(const char* label, const PgraphRun& r);
+
+//! A recovery attempt for a batch that did not drain: resets PGRAPH's index,
+//! vertex and cache state through NV_PGRAPH_DEBUG_0 (as pbkit does on a
+//! context switch), clears the error and enables FIFO access again. Returns
+//! whether PFIFO and PGRAPH then went idle. Untested on hardware; it may hang
+//! itself.
+bool TryPgraphStateReset();
+
+//! Never returns. TestRunner's results screen waits for the GPU without a
+//! limit; sleeping instead leaves the log as the last activity, which
+//! run_on_xbox.py treats as a hang.
+[[noreturn]] void ParkWithStalledGpu();
+
+//! A render state for the draw cases: an A8R8G8B8/Z24S8 640x480 target, the
+//! passthrough vertex shader and the vertex diffuse as the final colour.
+PBKitPlusPlus::NV2AState& PgraphErrorDrawState();
+
+//! The back buffer pixel at (x, y) without alpha, once PGRAPH is idle.
+uint32_t ReadBackPixel(uint32_t x, uint32_t y);
+
+//! Puts pbkit's own surface setup back after a case changed it.
+void RestorePbkitTarget();
 
 #endif  // NXDK_LOW_LEVEL_NV2A_TESTS_INVESTIGATORY_TESTS_PGRAPH_ERROR_COMMON_H
