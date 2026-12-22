@@ -14,6 +14,7 @@ static const char* kDefaultLogPath =
 static constexpr TestCase kTests[] = {
     TestCase::From<TestPfifoPusherReturnWithoutCall>(),
     TestCase::From<TestPfifoPusherCallWhileActive>(),
+    TestCase::From<TestPfifoPusherSubroutineOffsetMask>(),
 };
 
 int main() {

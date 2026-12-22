@@ -1,13 +1,13 @@
 #ifndef NXDK_LOW_LEVEL_NV2A_TESTS_INVESTIGATORY_TESTS_TEST_PFIFO_PUSHER_SUBROUTINES_H
 #define NXDK_LOW_LEVEL_NV2A_TESTS_INVESTIGATORY_TESTS_TEST_PFIFO_PUSHER_SUBROUTINES_H
 
-//! DMA pusher subroutine commands (RETURN and CALL).
+//! DMA pusher subroutine commands (RETURN and CALL) and DMA_SUBROUTINE.
 //!
-//! These are measurements: each batch is kicked like the error tests in
-//! pfifo_tests/test_pfifo_pusher_errors.h (DMA_PUSHER interrupt masked, the
-//! pusher registers recorded at the error or once the batch drained, then the
-//! error cleared), and what the pusher does is recorded without asserting an
-//! outcome.
+//! These are measurements: each RETURN or CALL batch is kicked like the error
+//! tests in pfifo_tests/test_pfifo_pusher_errors.h (DMA_PUSHER interrupt
+//! masked, the pusher registers recorded at the error or once the batch
+//! drained, then the error cleared), and what the pusher does is recorded
+//! without asserting an outcome.
 
 //! A RETURN (0x00020000) with no subroutine active.
 //!
@@ -45,6 +45,30 @@ struct TestPfifoPusherReturnWithoutCall {
 struct TestPfifoPusherCallWhileActive {
   static constexpr const char* Name() {
     return "PFIFO Pusher Call While Active";
+  }
+  static constexpr const char* Source() { return __FILE__; }
+  static bool Test();
+};
+
+//! The writable bits of NV_PFIFO_CACHE1_DMA_SUBROUTINE's return offset.
+//!
+//! This is a measurement: XODK and pbkit define the return offset as
+//! 0x0FFFFFFC, xemu's nv2a_regs.h as 0x1FFFFFFC. A CALL latches GET + 4, which
+//! always lies in RAM, so it cannot show the difference. Instead, with the
+//! pusher idle and disabled, every bit except the active bit, and then single
+//! high bits, are written and read back before the register is restored. This
+//! shows which bits the register holds, not which of them RETURN uses.
+//!
+//! On hardware neither definition matches: writing 0xFFFFFFFE reads back
+//! 0xFFFFFFFC and each of bits 28-31 reads back as written, so bits 2-31 are
+//! all held and bit 1 always reads 0.
+//!
+//! Validates that:
+//! 1. The active bit (bit 0) is not set by these writes.
+//! 2. PFIFO drains normally afterwards.
+struct TestPfifoPusherSubroutineOffsetMask {
+  static constexpr const char* Name() {
+    return "PFIFO Pusher Subroutine Offset Mask";
   }
   static constexpr const char* Source() { return __FILE__; }
   static bool Test();
