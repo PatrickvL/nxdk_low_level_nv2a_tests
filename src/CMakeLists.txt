@@ -463,6 +463,10 @@ create_test_xiso(
         "NV2A PGRAPH context switch test"
         pgraph_ctx_switch_main.cpp
         test_suite.h
+        pfifo_tests/pfifo_test_common.cpp
+        pfifo_tests/pfifo_test_common.h
+        pgraph_ctx_switch_tests/test_pgraph_ctx_control.cpp
+        pgraph_ctx_switch_tests/test_pgraph_ctx_control.h
         pgraph_ctx_switch_tests/test_pgraph_ctx_vsh_constants.cpp
         pgraph_ctx_switch_tests/test_pgraph_ctx_vsh_constants.h
 )
