@@ -317,6 +317,20 @@ create_test_xiso(
         test_suite.h
 )
 
+# pmc_reset_test
+create_test_xiso(
+        pmc_reset_test
+        "NV2A PMC reset test"
+        investigatory_tests/pmc_reset_main.cpp
+        investigatory_tests/pgraph_error_common.cpp
+        investigatory_tests/pgraph_error_common.h
+        investigatory_tests/test_pmc_reset.cpp
+        investigatory_tests/test_pmc_reset.h
+        pfifo_tests/pfifo_test_common.cpp
+        pfifo_tests/pfifo_test_common.h
+        test_suite.h
+)
+
 # pgraph_write_nothing_test: may hang PGRAPH on hardware, so it runs on its own.
 option(
         INCLUDE_HARD_REBOOT_REQUIRED_TESTS
