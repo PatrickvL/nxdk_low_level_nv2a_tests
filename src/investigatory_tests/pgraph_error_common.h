@@ -34,7 +34,7 @@ struct PgraphError {
 //! `trapped_data` describe the first error, and are stale if none was raised.
 struct PgraphRun {
   bool started;  //!< PFIFO idled and the batch was submitted.
-  bool raised;   //!< NV_PGRAPH_INTR ERROR became pending.
+  bool raised;   //!< NV_PGRAPH_INTR raised one of the batch's `intr_bits`.
   bool idle;     //!< PFIFO drained and PGRAPH went idle without an error.
   uint32_t intr;
   uint32_t nsource;
@@ -50,9 +50,10 @@ static inline uint32_t TrappedMethod(const PgraphRun& r) {
   return r.trapped_addr & 0x1FFC;
 }
 
-//! Masks the PGRAPH error interrupt (so pbkit does not halt on it), runs
-//! `push()`, which submits methods through PBKitPlusPlus::Pushbuffer, and
-//! waits until PGRAPH raised an error or went idle. The error is recorded and
+//! Masks the PGRAPH interrupts in `intr_bits` (by default only ERROR, so
+//! pbkit does not halt on it), runs `push()`, which submits methods through
+//! PBKitPlusPlus::Pushbuffer, and waits until PGRAPH raised one of them or
+//! went idle. The error is recorded and
 //! cleared, and PGRAPH's FIFO access is enabled again. A rejected method can
 //! make later ones fail too, so this repeats until the whole batch drained;
 //! only then is the interrupt unmasked. No logging happens inside.
@@ -61,12 +62,13 @@ static inline uint32_t TrappedMethod(const PgraphRun& r) {
 //! and the pushbuffer stuck: the test must return without pushing anything.
 //! `r->started` is unset if PFIFO did not idle first.
 bool RunPgraphBatch(void (*push)(const void* ctx), const void* ctx,
-                    PgraphRun* r);
+                    PgraphRun* r, uint32_t intr_bits);
 
 template <typename Push>
-bool RunPgraphBatch(const Push& push, PgraphRun* r) {
+bool RunPgraphBatch(const Push& push, PgraphRun* r,
+                    uint32_t intr_bits = kPgraphIntrEnError) {
   return RunPgraphBatch([](const void* c) { (*static_cast<const Push*>(c))(); },
-                        &push, r);
+                        &push, r, intr_bits);
 }
 
 //! Logs a run with `label` as one event, plus one for each further recorded

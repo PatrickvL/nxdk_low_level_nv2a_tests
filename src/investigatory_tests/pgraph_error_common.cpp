@@ -36,9 +36,10 @@ bool IsIdle() {
          !VIDEOREG(NV_PGRAPH_STATUS);
 }
 
-bool IsErrorPending() {
-  return (VIDEOREG(NV_PGRAPH_INTR) & NV_PGRAPH_INTR_ERROR_PENDING) != 0;
-}
+//! The interrupts the current batch takes as errors.
+uint32_t g_intr_bits = kPgraphIntrEnError;
+
+bool IsErrorPending() { return (VIDEOREG(NV_PGRAPH_INTR) & g_intr_bits) != 0; }
 
 enum class WaitResult { kError, kIdle, kTimeout };
 
@@ -58,22 +59,23 @@ WaitResult WaitForErrorOrIdle(DWORD timeout_ms) {
 }
 
 void ClearError() {
-  VIDEOREG(NV_PGRAPH_INTR) = NV_PGRAPH_INTR_ERROR_RESET;
+  VIDEOREG(NV_PGRAPH_INTR) = g_intr_bits;
   VIDEOREG(NV_PGRAPH_FIFO) = NV_PGRAPH_FIFO_ACCESS_ENABLE;
 }
 
 }  // namespace
 
 bool RunPgraphBatch(void (*push)(const void* ctx), const void* ctx,
-                    PgraphRun* r) {
+                    PgraphRun* r, uint32_t intr_bits) {
   *r = PgraphRun{};
+  g_intr_bits = intr_bits;
   if (!PreparePfifoIdle()) {
     return false;
   }
   r->started = true;
 
   const uint32_t intr_en = VIDEOREG(NV_PGRAPH_INTR_EN);
-  VIDEOREG(NV_PGRAPH_INTR_EN) = intr_en & ~kPgraphIntrEnError;
+  VIDEOREG(NV_PGRAPH_INTR_EN) = intr_en & ~intr_bits;
 
   push(ctx);
 
