@@ -312,6 +312,8 @@ create_test_xiso(
         investigatory_tests/pgraph_error_common.h
         investigatory_tests/test_pgraph_errors.cpp
         investigatory_tests/test_pgraph_errors.h
+        investigatory_tests/test_pgraph_state_errors.cpp
+        investigatory_tests/test_pgraph_state_errors.h
         pfifo_tests/pfifo_test_common.cpp
         pfifo_tests/pfifo_test_common.h
         test_suite.h
