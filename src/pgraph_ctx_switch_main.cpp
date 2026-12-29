@@ -17,6 +17,7 @@ static const char* kDefaultLogPath =
 static constexpr TestCase kTests[] = {
     TestCase::From<TestPgraphCtxControlAfterLoad>(),
     TestCase::From<TestPgraphCtxVshConstants>(),
+    TestCase::From<TestPgraphCtxImageWord0>(),
     TestCase::From<TestPgraphCtxSwitchInterrupt>(),
 };
 

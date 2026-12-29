@@ -20,6 +20,15 @@ constexpr uint32_t kCtxControlPbkitLoaded =
 constexpr uint32_t kPgraphColorClearValue = 0x0040186C;
 constexpr uint32_t kMarker = 0xC7C7C7C7;
 constexpr DWORD kWaitMs = 200;
+//! A scratch context image (as TestPgraphCtxVshConstants uses), its size, and
+//! the values the word-0 test writes before each step: word 0 with only bit 0
+//! (the 3D context bit) set, and CTX_USER with channels 5 and 6, which pbkit
+//! does not use, so either can be told apart from pbkit's channel 0.
+constexpr uint32_t kScratchCtxInst = 0x8000;
+constexpr uint32_t kCtxDwordCount = 0xDFC;
+constexpr uint32_t kWord0Marker = 0x00000001;
+constexpr uint32_t kLoadCtxUser = 0x05000000;
+constexpr uint32_t kSaveCtxUser = 0x06000000;
 
 struct CtxRegs {
   uint32_t ctx_control;
@@ -74,6 +83,16 @@ bool WaitForIdle(DWORD timeout_ms) {
   return false;
 }
 
+bool WaitForPgraphIdle(DWORD timeout_ms) {
+  const DWORD start = GetTickCount();
+  while (VIDEOREG(NV_PGRAPH_STATUS)) {
+    if (GetTickCount() - start > timeout_ms) {
+      return false;
+    }
+  }
+  return true;
+}
+
 //! Waits until PGRAPH raises an interrupt or PFIFO and PGRAPH go idle.
 void WaitForInterruptOrIdle(DWORD timeout_ms) {
   const DWORD start = GetTickCount();
@@ -93,8 +112,16 @@ bool TestPgraphCtxControlAfterLoad::Test() {
   }
   const CtxRegs r = ReadCtxRegs();
   LogCtxRegs("after pbkit's load", r);
+  const uint32_t word0 = VIDEOREG(NV_PRAMIN + (r.table_entry << 4));
+  TEST_INFO_EX(TestFields("image_word0", Hex32(word0)),
+               "pbkit's context image %04X: word 0 %08X.", r.table_entry,
+               word0);
 
   bool ok = true;
+  if (word0 != 0) {
+    TEST_FAIL("Image word 0: expected 0, read %08X.", word0);
+    ok = false;
+  }
   if (r.ctx_control != kCtxControlAfterLoad) {
     TEST_FAIL("CTX_CONTROL: expected %08X, read %08X.", kCtxControlAfterLoad,
               r.ctx_control);
@@ -113,6 +140,76 @@ bool TestPgraphCtxControlAfterLoad::Test() {
         "0), read %04X.",
         r.table_entry, pointer);
     ok = false;
+  }
+  return ok;
+}
+
+bool TestPgraphCtxImageWord0::Test() {
+  if (!PreparePfifoIdle() || !WaitForIdle(1000)) {
+    TEST_FAIL("PFIFO or PGRAPH did not idle; nothing was changed.");
+    return false;
+  }
+  const uint32_t saved_fifo = VIDEOREG(NV_PGRAPH_FIFO);
+  VIDEOREG(NV_PGRAPH_FIFO) = NV_PGRAPH_FIFO_ACCESS_DISABLE;
+  const CtxRegs before = ReadCtxRegs();
+  const uint32_t pbkit_inst = before.table_entry;
+  const uint32_t pbkit_base = NV_PRAMIN + (pbkit_inst << 4);
+  const uint32_t scratch_base = NV_PRAMIN + (kScratchCtxInst << 4);
+  const uint32_t pbkit_word0 = VIDEOREG(pbkit_base);
+  for (uint32_t i = 0; i < kCtxDwordCount; ++i) {
+    VIDEOREG(scratch_base + i * 4) = VIDEOREG(pbkit_base + i * 4);
+  }
+
+  struct Step {
+    const char* label;
+    uint32_t trigger;
+    uint32_t ctx_user;
+    uint32_t word0_after;
+    uint32_t ctx_user_after;
+    uint32_t ctx_control_after;
+    bool idle;
+  };
+  Step steps[] = {
+      {"load", NV_PGRAPH_CHANNEL_CTX_STATUS_LOADED, kLoadCtxUser},
+      {"save", NV_PGRAPH_CHANNEL_CTX_STATUS_UNLOADED, kSaveCtxUser},
+  };
+  for (auto& s : steps) {
+    VIDEOREG(scratch_base) = kWord0Marker;
+    VIDEOREG(NV_PGRAPH_CTX_USER) = s.ctx_user;
+    VIDEOREG(NV_PGRAPH_CHANNEL_CTX_POINTER) = kScratchCtxInst;
+    VIDEOREG(NV_PGRAPH_CHANNEL_CTX_STATUS) = s.trigger;
+    s.idle = WaitForPgraphIdle(1000);
+    s.word0_after = VIDEOREG(scratch_base);
+    s.ctx_user_after = VIDEOREG(NV_PGRAPH_CTX_USER);
+    s.ctx_control_after = VIDEOREG(NV_PGRAPH_CTX_CONTROL);
+  }
+
+  VIDEOREG(NV_PGRAPH_CHANNEL_CTX_POINTER) = before.ctx_pointer;
+  VIDEOREG(NV_PGRAPH_CTX_USER) = before.ctx_user;
+  VIDEOREG(NV_PGRAPH_CTX_CONTROL) = before.ctx_control;
+  VIDEOREG(NV_PGRAPH_FIFO) = saved_fifo;
+
+  TEST_INFO_EX(TestFields("pbkit_ctx_inst", Hex32(pbkit_inst), "pbkit_word0",
+                          Hex32(pbkit_word0)),
+               "pbkit's context %04X: image word 0 %08X.", pbkit_inst,
+               pbkit_word0);
+  bool ok = true;
+  for (const auto& s : steps) {
+    TEST_INFO_EX(
+        TestFields("step", s.label, "word0_before", Hex32(kWord0Marker),
+                   "ctx_user_before", Hex32(s.ctx_user), "word0_after",
+                   Hex32(s.word0_after), "ctx_user_after",
+                   Hex32(s.ctx_user_after), "ctx_control_after",
+                   Hex32(s.ctx_control_after), "idle",
+                   static_cast<uint32_t>(s.idle)),
+        "%s: word 0 %08X and CTX_USER %08X before; word 0 %08X, CTX_USER "
+        "%08X, CTX_CONTROL %08X after, idle %d.",
+        s.label, kWord0Marker, s.ctx_user, s.word0_after, s.ctx_user_after,
+        s.ctx_control_after, s.idle);
+    if (!s.idle) {
+      TEST_FAIL("%s: PGRAPH did not go idle.", s.label);
+      ok = false;
+    }
   }
   return ok;
 }
@@ -149,6 +246,7 @@ bool TestPgraphCtxSwitchInterrupt::Test() {
 
   VIDEOREG(NV_PGRAPH_CTX_USER) = before.ctx_user;
   VIDEOREG(NV_PGRAPH_CTX_CONTROL) = kCtxControlPbkitLoaded;
+  const uint32_t ctx_control_readback = VIDEOREG(NV_PGRAPH_CTX_CONTROL);
   VIDEOREG(NV_PGRAPH_FFINTFC_ST2) &= NV_PGRAPH_FFINTFC_ST2_CHSWITCH_CLEAR &
                                      NV_PGRAPH_FFINTFC_ST2_FIFOHOLD_CLEAR;
   VIDEOREG(NV_PGRAPH_INTR) = intr;
@@ -178,11 +276,14 @@ bool TestPgraphCtxSwitchInterrupt::Test() {
   LogCtxRegs("channel valid again", after);
   TEST_INFO_EX(
       TestFields("recovered", static_cast<uint32_t>(recovered),
+                 "ctx_control_readback", Hex32(ctx_control_readback),
                  "colorclearvalue", Hex32(clear_value_after), "intr_after",
                  Hex32(intr_after), "pfifo_intr", Hex32(pfifo_intr)),
-      "channel valid again: idle %d, COLORCLEARVALUE %08X, then "
-      "cleared PGRAPH INTR %08X, PFIFO INTR %08X.",
-      recovered, clear_value_after, intr_after, pfifo_intr);
+      "channel valid again: CTX_CONTROL read %08X right after writing "
+      "%08X; idle %d, COLORCLEARVALUE %08X, then cleared PGRAPH INTR %08X, "
+      "PFIFO INTR %08X.",
+      ctx_control_readback, kCtxControlPbkitLoaded, recovered,
+      clear_value_after, intr_after, pfifo_intr);
 
   if (!recovered || clear_value_after != kMarker) {
     TEST_FAIL(
