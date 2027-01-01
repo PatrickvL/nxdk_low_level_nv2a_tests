@@ -61,6 +61,7 @@ generate_nv2a_vshinc_files(
         vsh_tests/vsh_compute_exc_paths_const.vsh
         vsh_tests/vsh_compute_exc_fog_chain_const.vsh
         vsh_tests/vsh_compute_exc_fog_chain_attr.vsh
+        investigatory_tests/vertex_throughput_mov_opos.vsh
 )
 
 # ---------------------------------------------------------------------------
@@ -312,6 +313,20 @@ create_test_xiso(
         investigatory_tests/pgraph_error_common.h
         investigatory_tests/test_pgraph_errors.cpp
         investigatory_tests/test_pgraph_errors.h
+        pfifo_tests/pfifo_test_common.cpp
+        pfifo_tests/pfifo_test_common.h
+        test_suite.h
+)
+
+# pgraph_vertex_throughput_test
+create_test_xiso(
+        pgraph_vertex_throughput_test
+        "NV2A PGRAPH vertex throughput test"
+        investigatory_tests/pgraph_vertex_throughput_main.cpp
+        investigatory_tests/pgraph_error_common.cpp
+        investigatory_tests/pgraph_error_common.h
+        investigatory_tests/test_pgraph_vertex_throughput.cpp
+        investigatory_tests/test_pgraph_vertex_throughput.h
         pfifo_tests/pfifo_test_common.cpp
         pfifo_tests/pfifo_test_common.h
         test_suite.h
